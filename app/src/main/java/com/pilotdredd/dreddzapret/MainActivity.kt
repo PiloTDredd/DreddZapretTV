@@ -15,6 +15,7 @@ import com.pilotdredd.dreddzapret.engine.ByeDpi
 import com.pilotdredd.dreddzapret.ui.MainScreen
 import com.pilotdredd.dreddzapret.ui.UiState
 import com.pilotdredd.dreddzapret.update.Updater
+import com.pilotdredd.dreddzapret.engine.Route
 import com.pilotdredd.dreddzapret.engine.Strategies
 import com.pilotdredd.dreddzapret.engine.Tester
 import com.pilotdredd.dreddzapret.vpn.DzVpnService
@@ -52,7 +53,8 @@ class MainActivity : ComponentActivity() {
                     status = status,
                     picking = isPicking,
                     progress = if (isPicking) progress else null,
-                    message = if (isPicking) pText else msg.ifEmpty { pText },
+                    // «Готово ✅» рядом с «YouTube не отвечает» сбивает с толку
+                    message = if (isPicking) pText else msg.ifEmpty { if (problem.isEmpty()) pText else "" },
                     problem = problem,
                     strategy = AppState.strategy(this),
                     isTv = isTv(),
@@ -126,6 +128,8 @@ class MainActivity : ComponentActivity() {
         if (picking.value) return
         picking.value = true
         AppState.message.value = ""
+        AppState.allTried = false
+        DzVpnService.cancelSearch()
         lifecycleScope.launch {
             val ctx: Context = this@MainActivity
             Tester.reset()
@@ -141,18 +145,33 @@ class MainActivity : ComponentActivity() {
             val dpi = ByeDpi(ctx, 10810)
             var best: Pair<String, Tester.Result>? = null
             val all = Strategies.list
+            pickText.value = "Ищу DNS без подмены…"
+            // Те же DNS и адреса, что потом получит YouTube
+            val route = withContext(Dispatchers.IO) {
+                try { Route.find(ctx, dpi, Strategies.DEFAULT) } catch (e: Exception) { AppLog.add("pick", "${e.message}"); null }
+            }
+            if (route == null) {
+                withContext(Dispatchers.IO) { dpi.stop() }
+                pickText.value = "DNS не отвечает или подменяется. Проверь интернет и пришли нам фото «Лога»"
+                picking.value = false
+                return@launch
+            }
+            val ips = Tester.resolve(10810, route)
+            if (!Tester.online(ips)) {
+                withContext(Dispatchers.IO) { dpi.stop() }
+                pickText.value = "Google не отвечает — проверь интернет и попробуй ещё раз"
+                picking.value = false
+                return@launch
+            }
             for ((i, s) in all.withIndex()) {
                 pickText.value = "Пробую вариант ${i + 1} из ${all.size}…"
                 pickProgress.value = (i + 1f) / (all.size + 1f)
                 val started = withContext(Dispatchers.IO) { dpi.start(s) }
                 if (!started) { AppLog.add("pick", "${i + 1}/${all.size}: движок не запустился"); continue }
-                val r = Tester.check(10810)
+                val r = Tester.check(10810, ips)
                 withContext(Dispatchers.IO) { dpi.stop() }
-                // Сначала — чтобы работали и сайт с API, и хоть одно видео; потом число видеосерверов, потом остальное
-                fun score(x: Tester.Result) =
-                    (if (x.uiOk && x.videoOk > 0) 1000 else 0) + x.videoOk * 100 + x.ok
                 AppLog.add("pick", "${i + 1}/${all.size}: ${r.ok}/${r.total}, видео ${r.videoOk} :: $s")
-                if (best == null || score(r) > score(best.second)) best = s to r
+                if (best == null || r.score > best.second.score) best = s to r
                 if (r.allOk) break
             }
             picking.value = false
@@ -162,11 +181,13 @@ class MainActivity : ComponentActivity() {
                 return@launch
             }
             AppState.setStrategy(ctx, b.first)
+            AppState.allTried = !b.second.usable
             pickText.value = if (b.second.allOk) "Готово: нашёл рабочую настройку ✅"
-                else if (!b.second.uiOk) "YouTube пока не открывается (${b.second.ok} из ${b.second.total}). Открой «Лог» и пришли нам фото"
+                else if (!b.second.coreOk) "YouTube пока не открывается (${b.second.ok} из ${b.second.total}). Открой «Лог» и пришли нам фото"
                 else if (b.second.videoOk == 0) "Видео пока не проходит (${b.second.ok} из ${b.second.total}). Открой «Лог» и пришли нам фото"
+                else if (!b.second.imagesOk) "Нашёл настройку, но превью могут не грузиться"
                 else "Лучшее, что нашёл: ${b.second.ok} из ${b.second.total} проверок"
-            if (AppState.status.value == Status.ON) {
+            if (AppState.status.value == Status.ON || AppState.status.value == Status.STARTING) {
                 DzVpnService.restart(ctx)
             } else if (enableAfter) enable()
         }

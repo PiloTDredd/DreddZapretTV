@@ -8,7 +8,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
-import android.net.ConnectivityManager
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
@@ -19,10 +18,12 @@ import com.pilotdredd.dreddzapret.MainActivity
 import com.pilotdredd.dreddzapret.R
 import com.pilotdredd.dreddzapret.Status
 import com.pilotdredd.dreddzapret.engine.ByeDpi
-import com.pilotdredd.dreddzapret.engine.DnsProbe
+import com.pilotdredd.dreddzapret.engine.Route
+import com.pilotdredd.dreddzapret.engine.Strategies
 import com.pilotdredd.dreddzapret.engine.Tester
+import kotlinx.coroutines.runBlocking
 import java.io.File
-import java.net.Inet4Address
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * VPN только для приложений YouTube: их трафик идёт в hev-socks5-tunnel,
@@ -36,23 +37,32 @@ class DzVpnService : VpnService() {
     private val worker = java.util.concurrent.Executors.newSingleThreadExecutor()
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // «Выключить» и перезапуск прерывают перебор вариантов: он может идти минуты
+        if (intent?.action == ACTION_STOP || intent?.action == ACTION_RESTART) commands.incrementAndGet()
+        val no = commands.get()
+        val searchNo = searches.get()
         when (intent?.action) {
-            ACTION_STOP -> { worker.execute { stopAll(); stopSelf(startId) }; return START_NOT_STICKY }
+            ACTION_STOP -> {
+                // Текущая проверка доработает несколько секунд — покажем, что нажатие принято
+                if (AppState.status.value == Status.STARTING) AppState.message.value = "Останавливаю…"
+                worker.execute { stopAll(); stopSelf(startId) }
+                return START_NOT_STICKY
+            }
             // Одной командой: «стоп» и «старт» подряд гасили сервис уже после нового запуска
             ACTION_RESTART -> {
                 startForegroundCompat()
-                worker.execute { teardown(); startAll(startId) }
+                worker.execute { teardown(); startAll(startId, no, searchNo) }
             }
             else -> {
                 // Уведомление нужно показать сразу (требование Android к foreground-сервису)
                 startForegroundCompat()
-                worker.execute { startAll(startId) }
+                worker.execute { startAll(startId, no, searchNo) }
             }
         }
         return START_STICKY
     }
 
-    private fun startAll(startId: Int) {
+    private fun startAll(startId: Int, commandNo: Int, searchNo: Int) {
         if (tun != null) return
         // Предыдущий «стоп» в очереди мог снять уведомление — ставим снова
         startForegroundCompat()
@@ -60,7 +70,7 @@ class DzVpnService : VpnService() {
         AppState.message.value = ""
         AppState.problem.value = ""
         try {
-            val dns = startEngine()
+            val route = startEngine(commandNo, searchNo) ?: return // дальше сработает следующая команда
 
             val b = Builder()
                 .setSession("DreddZapret TV")
@@ -68,7 +78,7 @@ class DzVpnService : VpnService() {
                 .addAddress("10.111.222.1", 32)
                 .addRoute("0.0.0.0", 0)
                 .setBlocking(false)
-            dns.forEach { b.addDnsServer(it) }
+            route.dns.forEach { b.addDnsServer(it) }
             // IPv6 не выдаём: у большинства провайдеров его нет, и приложения
             // зря шли бы на IPv6-адреса Google. Без IPv6-адреса они используют IPv4.
             var added = 0
@@ -83,10 +93,7 @@ class DzVpnService : VpnService() {
             val cfg = File(filesDir, "tunnel.yml").apply { writeText(tunnelConfig()) }
             if (!TunnelNative.TProxyStartService(cfg.absolutePath, fd.fd)) error("туннель не запустился")
 
-            val failed = kotlinx.coroutines.runBlocking { Tester.quick(PORT, dns.first()) }
-            AppLog.add(TAG, "включено, приложений: $added, YouTube " +
-                if (failed.isEmpty()) "отвечает" else "НЕ отвечает: ${failed.joinToString()}")
-            if (failed.isNotEmpty()) AppState.problem.value = "Включено, но YouTube не отвечает — нажми «Подобрать заново»"
+            AppLog.add(TAG, "включено, приложений: $added, DNS: ${route.dns.joinToString()}")
             AppState.status.value = Status.ON
         } catch (e: Throwable) {
             AppLog.add(TAG, "ошибка: ${e.javaClass.simpleName} ${e.message}")
@@ -107,34 +114,67 @@ class DzVpnService : VpnService() {
     }
 
     /**
-     * Запускает движок и возвращает до двух DNS-серверов, которые честно отвечают на имена YouTube.
-     * Провайдеры подменяют ответ («такого сайта нет»), и YouTube пишет «нет сети». Сначала ищем сервер
-     * без подмены, потом пробуем прятать запрос за фейковым пакетом с разным TTL.
+     * Запускает движок с сохранённой стратегией и проверяет, отвечает ли YouTube. Если нет — сам перебирает
+     * остальные варианты. null — за это время нажали «Выключить» или перезапуск.
      */
-    private fun startEngine(): List<String> {
-        val cm = getSystemService(ConnectivityManager::class.java)
-        val system = cm.getLinkProperties(cm.activeNetwork)?.dnsServers.orEmpty()
-            .filter { it is Inet4Address }.mapNotNull { it.hostAddress }
-        val servers = (PUBLIC_DNS + system + RESERVE_DNS).distinct()
-        for (ttl in DNS_FAKE_TTLS) {
-            val d = ByeDpi(this, PORT)
-            dpi?.stop()
-            dpi = d
-            val started = d.start(AppState.strategy(this), allowUdp = true, dnsFakeTtl = ttl) {
-                try { worker.execute { onEngineCrash(d) } } catch (_: java.util.concurrent.RejectedExecutionException) {}
-            }
-            if (!started) error("движок не запустился")
-            val bad = java.util.concurrent.ConcurrentHashMap<String, String>()
-            servers.map { s ->
-                Thread {
-                    try { DnsProbe.check(PORT, s)?.let { bad[s] = it } } catch (e: Exception) { bad[s] = "${e.message}" }
-                }.apply { start() }
-            }.forEach { it.join() }
-            for (s in servers) AppLog.add("dns", "$s${if (ttl != null) " (фейк $ttl)" else ""}: ${bad[s] ?: "ок"}")
-            val good = servers.filter { !bad.containsKey(it) }.take(2)
-            if (good.isNotEmpty()) return good
+    private fun startEngine(commandNo: Int, searchNo: Int): Route? = runBlocking {
+        val ctx = this@DzVpnService
+        val d = ByeDpi(ctx, PORT)
+        dpi?.stop()
+        dpi = d
+        val onCrash: () -> Unit = {
+            try { worker.execute { onEngineCrash(d) } } catch (_: java.util.concurrent.RejectedExecutionException) {}
         }
-        error("DNS не отвечает или подменяется. Проверь интернет и пришли нам фото «Лога»")
+        // Ручной подбор только что всё перебрал — второй раз подряд не мучаем
+        val justTried = AppState.allTried
+        AppState.allTried = false
+        val saved = AppState.strategy(ctx)
+        val route = Route.find(ctx, d, saved, onCrash)
+            ?: error("DNS не отвечает или подменяется. Проверь интернет и пришли нам фото «Лога»")
+        if (commands.get() != commandNo) return@runBlocking null
+
+        fun good(r: Tester.Result) = r.usable && r.imagesOk
+        Tester.reset()
+        var ips = Tester.resolve(PORT, route)
+        if (!Tester.online(ips)) {
+            AppState.problem.value = "Google не отвечает — проверь интернет"
+            return@runBlocking route
+        }
+        var first = Tester.check(PORT, ips)
+        if (commands.get() != commandNo) return@runBlocking null
+        if (!good(first)) { // случайный сбой бывает — перепроверяем на свежих адресах
+            ips = Tester.resolve(PORT, route)
+            first = Tester.check(PORT, ips)
+        }
+        if (good(first)) {
+            AppLog.add(TAG, "YouTube отвечает")
+            return@runBlocking route
+        }
+        AppLog.add(TAG, "YouTube НЕ отвечает: ${first.failed.joinToString()}")
+        var best = saved to first
+        // Видео и сайт могут работать и без превью: тогда не держим человека минутами
+        val others = Strategies.list.filter { it != saved }.let { if (first.usable) it.take(IMAGES_TRIES) else it }
+        if (!justTried) for ((i, s) in others.withIndex()) {
+            if (commands.get() != commandNo) return@runBlocking null
+            if (searches.get() != searchNo) break
+            AppState.message.value = "YouTube не ответил, пробую другой вариант: ${i + 1} из ${others.size}"
+            if (!d.start(s, allowUdp = true, dnsFakeTtl = route.fakeTtl, onCrash = onCrash)) continue
+            val r = Tester.check(PORT, ips)
+            AppLog.add(TAG, "вариант ${i + 1}/${others.size}: ${r.ok}/${r.total}, видео ${r.videoOk} :: $s")
+            if (r.score > best.second.score) best = s to r
+            if (good(r)) break
+        }
+        if (commands.get() != commandNo) return@runBlocking null
+        AppState.message.value = ""
+        val (strategy, result) = best
+        if (!d.start(strategy, allowUdp = true, dnsFakeTtl = route.fakeTtl, onCrash = onCrash)) error("движок не запустился")
+        if (searches.get() == searchNo && strategy != saved && result.usable) AppState.setStrategy(ctx, strategy)
+        AppState.problem.value = when {
+            !result.usable -> "YouTube не отвечает ни с одним вариантом. Открой «Лог» и пришли нам фото"
+            else -> ""
+        }
+        if (result.usable && !result.imagesOk) AppState.message.value = "YouTube открывается, но превью могут не грузиться"
+        route
     }
 
     /** Снимает туннель и движок, не трогая статус и уведомление. */
@@ -155,8 +195,9 @@ class DzVpnService : VpnService() {
         stopForeground(STOP_FOREGROUND_REMOVE)
     }
 
-    override fun onRevoke() { worker.execute { stopAll(); stopSelf() } }
+    override fun onRevoke() { commands.incrementAndGet(); worker.execute { stopAll(); stopSelf() } }
     override fun onDestroy() {
+        commands.incrementAndGet()
         worker.execute { stopAll() }
         worker.shutdown()
         super.onDestroy()
@@ -207,12 +248,14 @@ class DzVpnService : VpnService() {
         const val ACTION_RESTART = "com.pilotdredd.dreddzapret.RESTART"
         const val PORT = 10800
         const val MTU = 8500
-        /** DNS для YouTube внутри VPN. Если провайдер их режет — берём DNS самой сети. */
-        val PUBLIC_DNS = listOf("8.8.8.8", "1.1.1.1")
-        /** Яндекс DNS — последний в очереди: нужен, когда остальные подменяют. */
-        val RESERVE_DNS = listOf("77.88.8.8")
-        /** null — без фейков; дальше TTL фейкового DNS-запроса (8 проверен на МГТС). */
-        val DNS_FAKE_TTLS = listOf(null, 8, 6, 4, 10)
+        /** Если не грузятся только превью, дольше этого не ищем. */
+        private const val IMAGES_TRIES = 8
+        private val commands = AtomicInteger()
+        private val searches = AtomicInteger()
+
+        /** Начат ручной подбор: сервису больше не нужно перебирать самому. */
+        fun cancelSearch() { searches.incrementAndGet() }
+
         private const val CHANNEL = "vpn"
 
         val YOUTUBE_APPS = listOf(

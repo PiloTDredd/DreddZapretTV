@@ -21,22 +21,29 @@ import javax.net.ssl.SSLSocketFactory
  *  - фильтр провайдера решает по имени сервера (SNI), а не по адресу;
  *  - часть IP-адресов Google у провайдеров заблокирована целиком — это не вина стратегии;
  *  - любой живой фронтенд Google отвечает на любое своё имя, в том числе rrN---sn-xxx.googlevideo.com.
- * Поэтому сначала (без обхода, с «нейтральным» именем www.google.com) находим живые адреса Google,
- * а потом через стратегию шлём на них запросы с именами YouTube и видеосерверов.
+ * Видеосерверы проверяем на живых адресах Google (они отвечают без обхода на «нейтральное» имя
+ * www.google.com), а сайт, API и превью — только на тех адресах, которые выдаст DNS самому YouTube.
+ * Подставлять сюда другие живые адреса нельзя: проверка пройдёт, а YouTube работать не будет.
  * Успех = TLS-рукопожатие + заголовки ответа (любой HTTP-код).
  */
 object Tester {
     private const val TIMEOUT = 4000
-    private val ESSENTIAL = listOf("www.youtube.com", "youtubei.googleapis.com")
+    /** Без них приложение YouTube пишет «нет сети», даже если видеосерверы живы. */
+    private val CORE = listOf("www.youtube.com", "youtubei.googleapis.com")
+    private const val IMAGES = "i.ytimg.com"
+    /** Интерфейс YouTube: сайт, API приложений (в т.ч. ТВ), превью. */
+    val UI_HOSTS = CORE + IMAGES
 
     data class Result(val ok: Int, val total: Int, val failed: List<String>, val videoOk: Int) {
         val allOk get() = ok == total
-        /** Сайт и API открываются. Без них приложение YouTube пишет «нет сети», даже если видеосерверы живы. */
-        val uiOk get() = ESSENTIAL.none { it in failed }
+        /** Сайт и API открываются. */
+        val coreOk get() = CORE.none { it in failed }
+        val imagesOk get() = IMAGES !in failed
+        /** YouTube можно пользоваться: открывается и играет хоть с одного видеосервера. */
+        val usable get() = coreOk && videoOk > 0
+        /** Сначала — чтобы YouTube работал, потом превью, потом число видеосерверов, потом остальное. */
+        val score get() = (if (usable) 1000 else 0) + (if (imagesOk) 500 else 0) + videoOk * 100 + ok
     }
-
-    /** Интерфейс YouTube: сайт, API приложений (в т.ч. ТВ), картинки. */
-    private val uiHosts = listOf("www.youtube.com", "youtubei.googleapis.com", "i.ytimg.com")
 
     /** Имена видеосерверов: фильтру важно только имя *.googlevideo.com. */
     private val videoHosts = listOf(
@@ -94,11 +101,14 @@ object Tester {
         }
     }
 
-    /** Находим до 3 живых адресов Google: без обхода, с незаблокированным именем. */
-    private suspend fun findAliveIps(): List<InetAddress> = coroutineScope {
-        val candidates = (uiHosts + "www.google.com").flatMap { resolveAll(it) }.distinct().take(12)
+    /** Адрес не закрыт провайдером: отвечает без обхода на незаблокированное имя. */
+    fun alive(ip: InetAddress) = request("www.google.com", ip, Proxy.NO_PROXY) != null
+
+    /** Находим до 3 живых адресов Google. */
+    private suspend fun findAliveIps(extra: List<InetAddress>): List<InetAddress> = coroutineScope {
+        val candidates = (resolveAll("www.google.com").take(4) + extra + UI_HOSTS.flatMap { resolveAll(it) }).distinct().take(12)
         val alive = candidates.map { ip ->
-            async { ip.takeIf { request("www.google.com", it, Proxy.NO_PROXY) != null } }
+            async(Dispatchers.IO) { ip.takeIf { alive(it) } }
         }.awaitAll().filterNotNull().take(3)
         AppLog.add("tester", "alive Google IPs: ${alive.joinToString { it.hostAddress ?: "" }}")
         alive
@@ -117,35 +127,40 @@ object Tester {
         ips.drop(1).map { async(Dispatchers.IO) { one(it) } }.awaitAll().any { it }
     }
 
-    /**
-     * Быстрая проверка после включения: сайт и API (без API ТВ-приложение пишет «нет сети»)
-     * на адресах, которые выдал DNS внутри VPN. Возвращает имена, которые не ответили.
-     */
-    suspend fun quick(socksPort: Int, dns: String): List<String> = withContext(Dispatchers.IO) {
-        val proxy = Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", socksPort))
-        ESSENTIAL.map { h ->
-            async { h.takeUnless { checkHost(h, DnsProbe.query(socksPort, dns, h).take(3), proxy) } }
-        }.awaitAll().filterNotNull()
+    /** Адреса сайта, API и превью от того же DNS, который получит YouTube внутри VPN. */
+    suspend fun resolve(socksPort: Int, route: Route): Map<String, List<InetAddress>> = coroutineScope {
+        UI_HOSTS.map { h ->
+            async(Dispatchers.IO) { h to DnsProbe.query(socksPort, route.dns.first(), h).take(3) }
+        }.awaitAll().toMap()
     }
 
-    /** socksPort = null — проверка напрямую, без обхода. */
-    suspend fun check(socksPort: Int?): Result = withContext(Dispatchers.IO) {
+    /** Есть ли вообще связь с Google. Если нет — перебирать варианты бессмысленно. */
+    suspend fun online(extra: Map<String, List<InetAddress>>): Boolean = withContext(Dispatchers.IO) {
+        aliveIps(extra).isNotEmpty()
+    }
+
+    private suspend fun aliveIps(ui: Map<String, List<InetAddress>>): List<InetAddress> =
+        forcedIps.ifEmpty {
+            aliveIps ?: findAliveIps(ui.values.flatten()).also { if (it.isNotEmpty()) aliveIps = it }
+        }
+
+    /**
+     * socksPort = null — проверка напрямую, без обхода.
+     * ui — адреса от [resolve]; без них берём адреса от системного DNS.
+     */
+    suspend fun check(socksPort: Int?, ui: Map<String, List<InetAddress>>? = null): Result = withContext(Dispatchers.IO) {
         val proxy = socksPort?.let { Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", it)) }
             ?: Proxy.NO_PROXY
-        val alive = forcedIps.ifEmpty { aliveIps ?: findAliveIps().also { aliveIps = it } }
-        val hosts = uiHosts + videoHosts
-        val res = coroutineScope {
-            hosts.map { h ->
-                async {
-                    // Свои адреса сайта + живые адреса Google (на случай блокировки по IP)
-                    val ips = if (h.endsWith("googlevideo.com")) alive
-                        else (resolveAll(h).take(2) + alive).distinct().take(4)
-                    h to checkHost(h, ips, proxy)
-                }
-            }.awaitAll()
-        }
+        val alive = aliveIps(ui.orEmpty())
+        val hosts = UI_HOSTS + videoHosts
+        val res = hosts.map { h ->
+            async {
+                val ips = if (h in videoHosts) alive else ui?.get(h) ?: resolveAll(h).take(3)
+                h to checkHost(h, ips, proxy)
+            }
+        }.awaitAll()
         val failed = res.filter { !it.second }.map { it.first }
-        val videoOk = res.count { it.second && it.first.endsWith("googlevideo.com") }
+        val videoOk = res.count { it.second && it.first in videoHosts }
         val ok = res.count { it.second }
         AppLog.add("tester", "result $ok/${hosts.size} video=$videoOk/${videoHosts.size} via ${socksPort ?: "direct"}")
         if (failed.isNotEmpty()) AppLog.add("tester", "не прошли: ${failed.joinToString()}")

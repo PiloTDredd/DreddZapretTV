@@ -12,6 +12,8 @@ object AppState {
     val message = MutableStateFlow("")
     /** Обход включён, но проверка после включения не прошла. Пусто — всё хорошо. */
     val problem = MutableStateFlow("")
+    /** Ручной подбор только что не нашёл рабочего варианта: при ближайшем включении сами не перебираем. */
+    @Volatile var allTried = false
 
     private fun prefs(ctx: Context) = ctx.getSharedPreferences("dz", Context.MODE_PRIVATE)
 
