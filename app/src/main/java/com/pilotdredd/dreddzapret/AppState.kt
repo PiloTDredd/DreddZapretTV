@@ -10,6 +10,8 @@ enum class Status { OFF, STARTING, ON, ERROR }
 object AppState {
     val status = MutableStateFlow(Status.OFF)
     val message = MutableStateFlow("")
+    /** Обход включён, но проверка после включения не прошла. Пусто — всё хорошо. */
+    val problem = MutableStateFlow("")
 
     private fun prefs(ctx: Context) = ctx.getSharedPreferences("dz", Context.MODE_PRIVATE)
 

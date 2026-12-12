@@ -45,14 +45,14 @@ import com.pilotdredd.dreddzapret.Status
 import com.pilotdredd.dreddzapret.update.Updater
 
 // Палитра в стиле роликов PILOTDREDD: тёмно-синий, синее и оранжевое свечение
-private val BgTop = Color(0xFF060B1C)
+internal val BgTop = Color(0xFF060B1C)
 private val BgBottom = Color(0xFF0D1A3A)
 private val GlowBlue = Color(0xFF2F6BFF)
 private val Orange = Color(0xFFFF8A1F)
 private val OrangeLight = Color(0xFFFFB547)
 private val Green = Color(0xFF4ADE80)
-private val Text1 = Color(0xFFF4F6FB)
-private val Text2 = Color(0xFF9AA4BF)
+internal val Text1 = Color(0xFFF4F6FB)
+internal val Text2 = Color(0xFF9AA4BF)
 private val Surface = Color(0xFF16244A)
 private val SurfaceLine = Color(0xFF2A3B6B)
 
@@ -63,6 +63,8 @@ data class UiState(
     val progress: Float?,
     val message: String,
     val strategy: String,
+    /** Включено, но YouTube не ответил */
+    val problem: String = "",
     val isTv: Boolean,
     val version: String,
     val update: Updater.State = Updater.State.Idle,
@@ -76,6 +78,7 @@ fun MainScreen(
     onDonateLink: () -> Unit,
     onUpdate: () -> Unit = {},
 ) {
+    var showLog by remember { mutableStateOf(false) }
     var showQr by remember { mutableStateOf(false) }
     val powerFocus = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { powerFocus.requestFocus() } }
@@ -133,7 +136,7 @@ fun MainScreen(
             Modifier.fillMaxSize().padding(top = if (festive) 96.dp else 64.dp, bottom = 16.dp)
         ) {
             val wide = maxWidth > maxHeight
-            if (wide) HeroLayout(s, onToggle, onPick, onUpdate, powerFocus, onQr = { showQr = true }) else Row(
+            if (wide) HeroLayout(s, onToggle, onPick, onUpdate, powerFocus, onQr = { showQr = true }, onLog = { showLog = true }) else Row(
                 Modifier.fillMaxSize(),
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically
@@ -158,6 +161,7 @@ fun MainScreen(
                     Spacer(Modifier.height(12.dp))
                     val (title, color) = when {
                         s.picking -> "Подбираю настройку…" to OrangeLight
+                        s.status == Status.ON && s.problem.isNotEmpty() -> "YouTube не отвечает" to Orange
                         s.status == Status.ON -> "YouTube работает" to Green
                         s.status == Status.STARTING -> "Включаю…" to OrangeLight
                         s.status == Status.ERROR -> "Не получилось включить" to Orange
@@ -165,7 +169,7 @@ fun MainScreen(
                     }
                     Text(title, color = color, fontSize = if (wide) 26.sp else 28.sp, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.height(6.dp))
-                    val hint = s.message.ifEmpty {
+                    val hint = (if (s.picking) s.message else s.problem.ifEmpty { s.message }).ifEmpty {
                         when (s.status) {
                             Status.ON -> "Можно открывать YouTube"
                             Status.OFF -> "YouTube, YouTube Music и SmartTube"
@@ -192,6 +196,8 @@ fun MainScreen(
                         Pill("Подобрать заново", enabled = !s.picking, onClick = onPick)
                         if (!wide) Pill("☕  На кофе", accent = true, onClick = { if (s.isTv) showQr = true else onDonateLink() })
                     }
+                    Spacer(Modifier.height(12.dp))
+                    Pill("Лог", onClick = { showLog = true })
                 }
                 if (wide) {
                     Spacer(Modifier.width(64.dp))
@@ -202,6 +208,7 @@ fun MainScreen(
 
         if (festive) Garland(Modifier.align(Alignment.TopCenter))
 
+        if (showLog) LogDialog(s, onClose = { showLog = false })
         if (showQr) DonateQrDialog(onClose = { showQr = false })
     }
 }
@@ -375,7 +382,7 @@ private fun ProgressLine(progress: Float?) {
 
 /** Кнопка-«таблетка», удобная для пульта: в фокусе подсвечивается и чуть растёт. */
 @Composable
-private fun Pill(
+internal fun Pill(
     text: String, accent: Boolean = false, enabled: Boolean = true,
     onClick: () -> Unit, modifier: Modifier = Modifier,
 ) {
@@ -455,7 +462,7 @@ fun DonateQrDialog(onClose: () -> Unit) {
 @Composable
 private fun HeroLayout(
     s: UiState, onToggle: () -> Unit, onPick: () -> Unit, onUpdate: () -> Unit, focus: FocusRequester,
-    onQr: () -> Unit,
+    onQr: () -> Unit, onLog: () -> Unit,
 ) {
     val on = s.status == Status.ON
     Box(Modifier.fillMaxSize()) {
@@ -489,6 +496,7 @@ private fun HeroLayout(
                     else -> {}
                 }
                 Pill("Подобрать заново", enabled = !s.picking, onClick = onPick)
+                Pill("Лог", onClick = onLog)
             }
         }
 
@@ -500,6 +508,7 @@ private fun HeroLayout(
 private fun StatusLine(s: UiState) {
     val (text, color) = when {
         s.picking -> (s.message.ifEmpty { "Подбираю настройку…" }) to OrangeLight
+        s.status == Status.ON && s.problem.isNotEmpty() -> s.problem to Orange
         s.status == Status.ON -> "Работает — можно открывать YouTube" to Green
         s.status == Status.STARTING -> "Включаю…" to OrangeLight
         s.status == Status.ERROR -> (s.message.ifEmpty { "Не получилось включить" }) to Orange

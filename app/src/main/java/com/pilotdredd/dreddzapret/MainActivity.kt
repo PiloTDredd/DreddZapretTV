@@ -41,6 +41,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setContent {
             val status by AppState.status.collectAsState()
+            val problem by AppState.problem.collectAsState()
             val msg by AppState.message.collectAsState()
             val isPicking by picking.collectAsState()
             val pText by pickText.collectAsState()
@@ -52,6 +53,7 @@ class MainActivity : ComponentActivity() {
                     picking = isPicking,
                     progress = if (isPicking) progress else null,
                     message = if (isPicking) pText else msg.ifEmpty { pText },
+                    problem = problem,
                     strategy = AppState.strategy(this),
                     isTv = isTv(),
                     version = BuildConfig.VERSION_NAME,
@@ -143,11 +145,13 @@ class MainActivity : ComponentActivity() {
                 pickText.value = "Пробую вариант ${i + 1} из ${all.size}…"
                 pickProgress.value = (i + 1f) / (all.size + 1f)
                 val started = withContext(Dispatchers.IO) { dpi.start(s) }
-                if (!started) continue
+                if (!started) { AppLog.add("pick", "${i + 1}/${all.size}: движок не запустился"); continue }
                 val r = Tester.check(10810)
                 withContext(Dispatchers.IO) { dpi.stop() }
-                // Главное — видео: сначала число рабочих видеосерверов, потом остальное
-                fun score(x: Tester.Result) = x.videoOk * 100 + x.ok
+                // Сначала — чтобы работали и сайт с API, и хоть одно видео; потом число видеосерверов, потом остальное
+                fun score(x: Tester.Result) =
+                    (if (x.uiOk && x.videoOk > 0) 1000 else 0) + x.videoOk * 100 + x.ok
+                AppLog.add("pick", "${i + 1}/${all.size}: ${r.ok}/${r.total}, видео ${r.videoOk} :: $s")
                 if (best == null || score(r) > score(best.second)) best = s to r
                 if (r.allOk) break
             }
@@ -159,9 +163,11 @@ class MainActivity : ComponentActivity() {
             }
             AppState.setStrategy(ctx, b.first)
             pickText.value = if (b.second.allOk) "Готово: нашёл рабочую настройку ✅"
+                else if (!b.second.uiOk) "YouTube пока не открывается (${b.second.ok} из ${b.second.total}). Открой «Лог» и пришли нам фото"
+                else if (b.second.videoOk == 0) "Видео пока не проходит (${b.second.ok} из ${b.second.total}). Открой «Лог» и пришли нам фото"
                 else "Лучшее, что нашёл: ${b.second.ok} из ${b.second.total} проверок"
             if (AppState.status.value == Status.ON) {
-                DzVpnService.stop(ctx); DzVpnService.start(ctx)
+                DzVpnService.restart(ctx)
             } else if (enableAfter) enable()
         }
     }

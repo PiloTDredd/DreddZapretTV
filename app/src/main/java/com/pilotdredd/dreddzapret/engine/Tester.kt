@@ -1,6 +1,6 @@
 package com.pilotdredd.dreddzapret.engine
 
-import android.util.Log
+import com.pilotdredd.dreddzapret.AppLog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -27,9 +27,12 @@ import javax.net.ssl.SSLSocketFactory
  */
 object Tester {
     private const val TIMEOUT = 4000
+    private val ESSENTIAL = listOf("www.youtube.com", "youtubei.googleapis.com")
 
     data class Result(val ok: Int, val total: Int, val failed: List<String>, val videoOk: Int) {
         val allOk get() = ok == total
+        /** Сайт и API открываются. Без них приложение YouTube пишет «нет сети», даже если видеосерверы живы. */
+        val uiOk get() = ESSENTIAL.none { it in failed }
     }
 
     /** Интерфейс YouTube: сайт, API приложений (в т.ч. ТВ), картинки. */
@@ -84,7 +87,7 @@ object Tester {
                 sb.toString().takeIf { it.startsWith("HTTP/") }
             }
         } catch (e: Exception) {
-            Log.i("tester", "$host@${ip.hostAddress}: ${e.javaClass.simpleName} ${e.message}")
+            AppLog.add("tester", "$host@${ip.hostAddress}: ${e.javaClass.simpleName} ${e.message}")
             null
         } finally {
             try { raw?.close() } catch (_: Exception) {}
@@ -97,18 +100,32 @@ object Tester {
         val alive = candidates.map { ip ->
             async { ip.takeIf { request("www.google.com", it, Proxy.NO_PROXY) != null } }
         }.awaitAll().filterNotNull().take(3)
-        Log.i("tester", "alive Google IPs: ${alive.joinToString { it.hostAddress ?: "" }}")
+        AppLog.add("tester", "alive Google IPs: ${alive.joinToString { it.hostAddress ?: "" }}")
         alive
     }
 
-    private fun checkHost(host: String, ips: List<InetAddress>, proxy: Proxy): Boolean {
-        for (ip in ips) {
+    private suspend fun checkHost(host: String, ips: List<InetAddress>, proxy: Proxy): Boolean = coroutineScope {
+        fun one(ip: InetAddress): Boolean {
             val t0 = System.currentTimeMillis()
-            val r = request(host, ip, proxy) ?: continue
-            Log.i("tester", "$host@${ip.hostAddress}: OK ${r.substringBefore("\r\n")} ${System.currentTimeMillis() - t0}ms")
+            val r = request(host, ip, proxy) ?: return false
+            AppLog.add("tester", "$host@${ip.hostAddress}: OK ${r.substringBefore("\r\n")} ${System.currentTimeMillis() - t0}ms")
             return true
         }
-        return false
+        if (ips.isEmpty()) return@coroutineScope false
+        if (one(ips.first())) return@coroutineScope true
+        // Первый адрес не ответил — остальные сразу, чтобы нерабочий вариант не тянулся по 16 секунд
+        ips.drop(1).map { async(Dispatchers.IO) { one(it) } }.awaitAll().any { it }
+    }
+
+    /**
+     * Быстрая проверка после включения: сайт и API (без API ТВ-приложение пишет «нет сети»)
+     * на адресах, которые выдал DNS внутри VPN. Возвращает имена, которые не ответили.
+     */
+    suspend fun quick(socksPort: Int, dns: String): List<String> = withContext(Dispatchers.IO) {
+        val proxy = Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", socksPort))
+        ESSENTIAL.map { h ->
+            async { h.takeUnless { checkHost(h, DnsProbe.query(socksPort, dns, h).take(3), proxy) } }
+        }.awaitAll().filterNotNull()
     }
 
     /** socksPort = null — проверка напрямую, без обхода. */
@@ -130,7 +147,8 @@ object Tester {
         val failed = res.filter { !it.second }.map { it.first }
         val videoOk = res.count { it.second && it.first.endsWith("googlevideo.com") }
         val ok = res.count { it.second }
-        Log.i("tester", "result $ok/${hosts.size} video=$videoOk/${videoHosts.size} via ${socksPort ?: "direct"}")
+        AppLog.add("tester", "result $ok/${hosts.size} video=$videoOk/${videoHosts.size} via ${socksPort ?: "direct"}")
+        if (failed.isNotEmpty()) AppLog.add("tester", "не прошли: ${failed.joinToString()}")
         Result(ok, hosts.size, failed, videoOk)
     }
 }
