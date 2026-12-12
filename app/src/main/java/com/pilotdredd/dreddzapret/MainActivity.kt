@@ -14,6 +14,7 @@ import androidx.lifecycle.lifecycleScope
 import com.pilotdredd.dreddzapret.engine.ByeDpi
 import com.pilotdredd.dreddzapret.ui.MainScreen
 import com.pilotdredd.dreddzapret.ui.UiState
+import com.pilotdredd.dreddzapret.update.Updater
 import com.pilotdredd.dreddzapret.engine.Strategies
 import com.pilotdredd.dreddzapret.engine.Tester
 import com.pilotdredd.dreddzapret.vpn.DzVpnService
@@ -44,6 +45,7 @@ class MainActivity : ComponentActivity() {
             val isPicking by picking.collectAsState()
             val pText by pickText.collectAsState()
             val progress by pickProgress.collectAsState()
+            val update by Updater.state.collectAsState()
             MainScreen(
                 s = UiState(
                     status = status,
@@ -53,12 +55,42 @@ class MainActivity : ComponentActivity() {
                     strategy = AppState.strategy(this),
                     isTv = isTv(),
                     version = BuildConfig.VERSION_NAME,
+                    update = update,
                 ),
                 onToggle = { toggle() },
                 onPick = { autopick(enableAfter = false) },
                 onDonateLink = { openDonate() },
+                onUpdate = { startUpdate() },
             )
         }
+        lifecycleScope.launch { Updater.check(this@MainActivity) }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Вернулись из настроек «Установка неизвестных приложений» — продолжаем обновление
+        if (pendingUpdate && Updater.canInstall(this)) {
+            pendingUpdate = false
+            lifecycleScope.launch { Updater.downloadAndInstall(this@MainActivity) }
+        }
+        (Updater.state.value as? Updater.State.Failed)?.let {
+            AppState.message.value = it.message
+            Updater.state.value = Updater.State.Idle
+            lifecycleScope.launch { Updater.check(this@MainActivity, force = true) }
+        }
+    }
+
+    private var pendingUpdate = false
+
+    private fun startUpdate() {
+        if (!Updater.canInstall(this)) {
+            // Один раз: Android попросит разрешить установку из DreddZapret TV
+            pendingUpdate = true
+            AppState.message.value = "Разреши установку обновлений для DreddZapret TV и вернись назад"
+            try { startActivity(Updater.permissionIntent(this)) } catch (_: Exception) {}
+            return
+        }
+        lifecycleScope.launch { Updater.downloadAndInstall(this@MainActivity) }
     }
 
     private fun isTv() = packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)

@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.pilotdredd.dreddzapret.R
 import com.pilotdredd.dreddzapret.Status
+import com.pilotdredd.dreddzapret.update.Updater
 
 // Палитра в стиле роликов PILOTDREDD: тёмно-синий, синее и оранжевое свечение
 private val BgTop = Color(0xFF060B1C)
@@ -64,6 +65,7 @@ data class UiState(
     val strategy: String,
     val isTv: Boolean,
     val version: String,
+    val update: Updater.State = Updater.State.Idle,
 )
 
 @Composable
@@ -72,6 +74,7 @@ fun MainScreen(
     onToggle: () -> Unit,
     onPick: () -> Unit,
     onDonateLink: () -> Unit,
+    onUpdate: () -> Unit = {},
 ) {
     var showQr by remember { mutableStateOf(false) }
     val powerFocus = remember { FocusRequester() }
@@ -122,65 +125,68 @@ fun MainScreen(
             Text("v${s.version}", color = Text2.copy(alpha = 0.7f), fontSize = 12.sp)
         }
 
-        // Центр. На широком экране (ТВ) справа — постоянная карточка с QR «на кофе».
-        BoxWithConstraints(Modifier.fillMaxSize()) {
-        val wide = maxWidth > maxHeight
-        Row(Modifier.fillMaxSize()) {
-        Column(
-            Modifier.weight(1f).fillMaxHeight().padding(horizontal = 32.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center
+        // Центр. На широком экране (ТВ) кнопка и карточка с QR — одна группа ровно по центру.
+        BoxWithConstraints(
+            Modifier.fillMaxSize().padding(top = if (festive) 96.dp else 64.dp, bottom = 16.dp)
         ) {
-            Spacer(Modifier.height(36.dp))
-            PowerButton(
-                status = s.status, busy = s.picking,
-                onClick = onToggle, modifier = Modifier.focusRequester(powerFocus)
-            )
-            Spacer(Modifier.height(28.dp))
-            val (title, color) = when {
-                s.picking -> "Подбираю настройку…" to OrangeLight
-                s.status == Status.ON -> "YouTube работает" to Green
-                s.status == Status.STARTING -> "Включаю…" to OrangeLight
-                s.status == Status.ERROR -> "Не получилось включить" to Orange
-                else -> "Обход выключен" to Text1
-            }
-            Text(title, color = color, fontSize = 28.sp, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.height(8.dp))
-            val hint = s.message.ifEmpty {
-                when (s.status) {
-                    Status.ON -> "Можно открывать YouTube"
-                    Status.OFF -> if (s.isTv) "Нажми на кнопку пультом" else "Нажми на кнопку"
-                    else -> ""
+            val wide = maxWidth > maxHeight
+            Row(
+                Modifier.fillMaxSize(),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(
+                    Modifier.then(if (wide) Modifier.width(380.dp) else Modifier.fillMaxWidth()),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    PowerButton(
+                        status = s.status, busy = s.picking,
+                        onClick = onToggle, modifier = Modifier.focusRequester(powerFocus)
+                    )
+                    Spacer(Modifier.height(18.dp))
+                    val (title, color) = when {
+                        s.picking -> "Подбираю настройку…" to OrangeLight
+                        s.status == Status.ON -> "YouTube работает" to Green
+                        s.status == Status.STARTING -> "Включаю…" to OrangeLight
+                        s.status == Status.ERROR -> "Не получилось включить" to Orange
+                        else -> "Обход выключен" to Text1
+                    }
+                    Text(title, color = color, fontSize = 28.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(6.dp))
+                    val hint = s.message.ifEmpty {
+                        when (s.status) {
+                            Status.ON -> "Можно открывать YouTube"
+                            Status.OFF -> if (s.isTv) "Нажми на кнопку пультом" else "Нажми на кнопку"
+                            else -> ""
+                        }
+                    }
+                    Text(
+                        hint, color = Text2, fontSize = 16.sp, textAlign = TextAlign.Center,
+                        modifier = Modifier.widthIn(max = 440.dp).heightIn(min = 22.dp)
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    ProgressLine(s.progress)
+                    Spacer(Modifier.height(18.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        when (val u = s.update) {
+                            is Updater.State.Available ->
+                                Pill("⬇  Обновить до ${u.version}", accent = true, onClick = onUpdate)
+                            is Updater.State.Downloading ->
+                                Pill("Скачиваю… ${(u.progress * 100).toInt()}%", enabled = false, onClick = {})
+                            is Updater.State.Installing ->
+                                Pill("Устанавливаю…", enabled = false, onClick = {})
+                            else -> {}
+                        }
+                        Pill("Подобрать заново", enabled = !s.picking, onClick = onPick)
+                        if (!wide) Pill("☕  На кофе", accent = true, onClick = { if (s.isTv) showQr = true else onDonateLink() })
+                    }
+                }
+                if (wide) {
+                    Spacer(Modifier.width(48.dp))
+                    Box(Modifier.width(300.dp)) { DonateCard() }
                 }
             }
-            Text(
-                hint, color = Text2, fontSize = 16.sp, textAlign = TextAlign.Center,
-                modifier = Modifier.widthIn(max = 560.dp).heightIn(min = 22.dp)
-            )
-            Spacer(Modifier.height(18.dp))
-            ProgressLine(s.progress)
-            Spacer(Modifier.height(22.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                Pill("Подобрать заново", enabled = !s.picking, onClick = onPick)
-                if (!wide) Pill("☕  На кофе", accent = true, onClick = { if (s.isTv) showQr = true else onDonateLink() })
-            }
         }
-        if (wide) {
-            Box(
-                Modifier.width(310.dp).fillMaxHeight().padding(end = 40.dp, top = 40.dp),
-                contentAlignment = Alignment.Center
-            ) { DonateCard() }
-        }
-        }
-        }
-
-        // Подвал: стратегия мелко — пригодится, если человек пишет в поддержку
-        Text(
-            "Стратегия: ${s.strategy}",
-            color = Text2.copy(alpha = 0.45f), fontSize = 11.sp, fontFamily = FontFamily.Monospace,
-            textAlign = TextAlign.Center, maxLines = 1,
-            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp, start = 24.dp, end = 24.dp)
-        )
 
         if (festive) Garland(Modifier.align(Alignment.TopCenter))
 
@@ -210,8 +216,8 @@ private fun DonateCard() {
             .padding(horizontal = 20.dp, vertical = 18.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Text("Нравится?", color = Text1, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-        Text("Угости автора кофе ☕", color = OrangeLight, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+        Text("Нравится? Угости автора кофе ☕", color = Text1, fontSize = 15.sp,
+            fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
         Spacer(Modifier.height(12.dp))
         Box(Modifier.clip(RoundedCornerShape(14.dp)).background(Color.White).padding(8.dp)) {
             Image(
@@ -220,9 +226,7 @@ private fun DonateCard() {
             )
         }
         Spacer(Modifier.height(10.dp))
-        Text("Наведи камеру телефона", color = Text2, fontSize = 13.sp, textAlign = TextAlign.Center)
-        Text("Бесплатно навсегда, донат — по желанию ❤️", color = Text2.copy(alpha = 0.8f),
-            fontSize = 11.sp, textAlign = TextAlign.Center, maxLines = 1)
+        Text("— наведи камеру телефона", color = Text2, fontSize = 13.sp, textAlign = TextAlign.Center)
     }
 }
 
@@ -253,9 +257,9 @@ private fun PowerButton(status: Status, busy: Boolean, onClick: () -> Unit, modi
     val scale by animateFloatAsState(if (focused) 1.07f else 1f, tween(160), label = "scale")
     val fill by animateColorAsState(if (on) Orange else Surface, tween(400), label = "fill")
     val icon by animateColorAsState(if (on) BgTop else Text1, tween(400), label = "icon")
-    val size: Dp = 190.dp
+    val size: Dp = 176.dp
 
-    Box(contentAlignment = Alignment.Center, modifier = Modifier.size(size + 70.dp)) {
+    Box(contentAlignment = Alignment.Center, modifier = Modifier.size(size + 56.dp)) {
         // Свечение вокруг включённой кнопки
         Canvas(Modifier.fillMaxSize()) {
             val glow = if (on) Orange else if (working) OrangeLight else GlowBlue
@@ -318,7 +322,7 @@ private fun PowerIcon(color: Color, modifier: Modifier) {
 private fun ProgressLine(progress: Float?) {
     val p by animateFloatAsState(progress ?: 0f, tween(400), label = "progress")
     Box(
-        Modifier.width(380.dp).height(6.dp).clip(RoundedCornerShape(3.dp))
+        Modifier.width(360.dp).height(6.dp).clip(RoundedCornerShape(3.dp))
             .background(if (progress == null) Color.Transparent else SurfaceLine)
     ) {
         if (progress != null) {

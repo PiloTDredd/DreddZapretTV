@@ -1,7 +1,17 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+
+// Ключ подписи релиза: keystore.properties (локально, не в git) или переменные окружения (GitHub Actions).
+// ВАЖНО: все версии подписываются ОДНИМ ключом, иначе обновление не встанет поверх.
+val signProps = Properties().apply {
+    val f = rootProject.file("keystore.properties")
+    if (f.exists()) f.inputStream().use { load(it) }
+}
+fun signValue(key: String, env: String): String? = signProps.getProperty(key) ?: System.getenv(env)
 
 android {
     namespace = "com.pilotdredd.dreddzapret"
@@ -16,10 +26,24 @@ android {
         versionName = "0.1.0"
     }
 
+    signingConfigs {
+        create("release") {
+            val store = signValue("storeFile", "DZ_KEYSTORE_FILE")
+            if (store != null) {
+                storeFile = rootProject.file(store)
+                storePassword = signValue("storePassword", "DZ_KEYSTORE_PASSWORD")
+                keyAlias = signValue("keyAlias", "DZ_KEY_ALIAS")
+                keyPassword = signValue("keyPassword", "DZ_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
-            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            if (signValue("storeFile", "DZ_KEYSTORE_FILE") != null) signingConfig = signingConfigs.getByName("release")
         }
     }
     buildFeatures {
