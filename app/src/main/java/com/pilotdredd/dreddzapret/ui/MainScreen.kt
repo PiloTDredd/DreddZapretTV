@@ -99,11 +99,13 @@ fun MainScreen(
                 radius = size.maxDimension * 0.5f, center = Offset(size.width * 0.9f, size.height * 0.95f)
             )
         }
-        if (isSnowSeason()) Snowfall()
+        val festive = isSnowSeason()
+        if (festive) Snowfall()
 
         // Шапка
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 40.dp, vertical = 28.dp),
+            // В праздники шапка чуть ниже — сверху висит гирлянда
+            Modifier.fillMaxWidth().padding(start = 40.dp, end = 40.dp, top = if (festive) 64.dp else 28.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             LogoMark()
@@ -122,7 +124,7 @@ fun MainScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
-            Spacer(Modifier.height(40.dp))
+            Spacer(Modifier.height(36.dp))
             PowerButton(
                 status = s.status, busy = s.picking,
                 onClick = onToggle, modifier = Modifier.focusRequester(powerFocus)
@@ -150,7 +152,7 @@ fun MainScreen(
             )
             Spacer(Modifier.height(18.dp))
             ProgressLine(s.progress)
-            Spacer(Modifier.height(26.dp))
+            Spacer(Modifier.height(22.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 Pill("Подобрать заново", enabled = !s.picking, onClick = onPick)
                 Pill("☕  На кофе", accent = true, onClick = { if (s.isTv) showQr = true else onDonateLink() })
@@ -162,8 +164,10 @@ fun MainScreen(
             "Стратегия: ${s.strategy}",
             color = Text2.copy(alpha = 0.45f), fontSize = 11.sp, fontFamily = FontFamily.Monospace,
             textAlign = TextAlign.Center, maxLines = 1,
-            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 18.dp, start = 24.dp, end = 24.dp)
+            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp, start = 24.dp, end = 24.dp)
         )
+
+        if (festive) Garland(Modifier.align(Alignment.TopCenter))
 
         if (showQr) DonateQrDialog(onClose = { showQr = false })
     }
