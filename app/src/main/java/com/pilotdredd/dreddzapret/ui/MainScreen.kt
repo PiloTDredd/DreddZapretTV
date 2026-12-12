@@ -135,28 +135,37 @@ fun MainScreen(
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                // Вариант C: на ТВ всё главное — в одной «стеклянной» карточке
+                val panel = RoundedCornerShape(28.dp)
                 Column(
-                    Modifier.then(if (wide) Modifier.width(380.dp) else Modifier.fillMaxWidth()),
+                    Modifier.then(
+                        if (wide) Modifier.width(500.dp).clip(panel)
+                            .background(Surface.copy(alpha = 0.45f))
+                            .border(1.dp, SurfaceLine, panel)
+                            .padding(horizontal = 28.dp, vertical = 18.dp)
+                        else Modifier.fillMaxWidth()
+                    ),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     PowerButton(
-                        status = s.status, busy = s.picking,
+                        status = s.status, busy = s.picking, size = if (wide) 124.dp else 176.dp,
+                        halo = if (wide) 30.dp else 56.dp,
                         onClick = onToggle, modifier = Modifier.focusRequester(powerFocus)
                     )
-                    Spacer(Modifier.height(18.dp))
+                    Spacer(Modifier.height(12.dp))
                     val (title, color) = when {
                         s.picking -> "Подбираю настройку…" to OrangeLight
                         s.status == Status.ON -> "YouTube работает" to Green
                         s.status == Status.STARTING -> "Включаю…" to OrangeLight
                         s.status == Status.ERROR -> "Не получилось включить" to Orange
-                        else -> "Обход выключен" to Text1
+                        else -> "Нажми, чтобы включить" to Text1
                     }
-                    Text(title, color = color, fontSize = 28.sp, fontWeight = FontWeight.SemiBold)
+                    Text(title, color = color, fontSize = if (wide) 26.sp else 28.sp, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.height(6.dp))
                     val hint = s.message.ifEmpty {
                         when (s.status) {
                             Status.ON -> "Можно открывать YouTube"
-                            Status.OFF -> if (s.isTv) "Нажми на кнопку пультом" else "Нажми на кнопку"
+                            Status.OFF -> "YouTube, YouTube Music и SmartTube"
                             else -> ""
                         }
                     }
@@ -182,8 +191,8 @@ fun MainScreen(
                     }
                 }
                 if (wide) {
-                    Spacer(Modifier.width(48.dp))
-                    Box(Modifier.width(320.dp)) { DonateCard() }
+                    Spacer(Modifier.width(64.dp))
+                    Box(Modifier.width(240.dp)) { DonateSide() }
                 }
             }
         }
@@ -233,6 +242,27 @@ private fun DonateCard() {
     }
 }
 
+/** Вариант C: QR справа от карточки, без рамки — заметный, но тише главной кнопки. */
+@Composable
+private fun DonateSide() {
+    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
+        Box(Modifier.clip(RoundedCornerShape(14.dp)).background(Color.White).padding(8.dp)) {
+            Image(
+                painterResource(R.drawable.donate_qr), contentDescription = "QR: поддержать проект",
+                modifier = Modifier.size(128.dp)
+            )
+        }
+        Spacer(Modifier.height(12.dp))
+        Text("Нравится? Угости автора кофе ☕", color = Text1, fontSize = 14.sp,
+            fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
+        Spacer(Modifier.height(2.dp))
+        Text("— наведи камеру телефона", color = Text2, fontSize = 13.sp, textAlign = TextAlign.Center)
+        Spacer(Modifier.height(6.dp))
+        Text("Бесплатно навсегда,\nдонат — по желанию ❤️", color = Text2.copy(alpha = 0.75f),
+            fontSize = 12.sp, textAlign = TextAlign.Center)
+    }
+}
+
 @Composable
 private fun LogoMark() {
     Box(
@@ -246,7 +276,10 @@ private fun LogoMark() {
 
 /** Большая круглая кнопка питания. Фокус пульта — увеличение и белое кольцо. */
 @Composable
-private fun PowerButton(status: Status, busy: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+private fun PowerButton(
+    status: Status, busy: Boolean, onClick: () -> Unit,
+    modifier: Modifier = Modifier, size: Dp = 176.dp, halo: Dp = 56.dp,
+) {
     var focused by remember { mutableStateOf(false) }
     val on = status == Status.ON
     val working = busy || status == Status.STARTING
@@ -260,9 +293,8 @@ private fun PowerButton(status: Status, busy: Boolean, onClick: () -> Unit, modi
     val scale by animateFloatAsState(if (focused) 1.07f else 1f, tween(160), label = "scale")
     val fill by animateColorAsState(if (on) Orange else Surface, tween(400), label = "fill")
     val icon by animateColorAsState(if (on) BgTop else Text1, tween(400), label = "icon")
-    val size: Dp = 176.dp
 
-    Box(contentAlignment = Alignment.Center, modifier = Modifier.size(size + 56.dp)) {
+    Box(contentAlignment = Alignment.Center, modifier = Modifier.size(size + halo)) {
         // Свечение вокруг включённой кнопки
         Canvas(Modifier.fillMaxSize()) {
             val glow = if (on) Orange else if (working) OrangeLight else GlowBlue
