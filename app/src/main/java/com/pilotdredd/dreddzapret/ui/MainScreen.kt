@@ -183,7 +183,7 @@ fun MainScreen(
                 }
                 if (wide) {
                     Spacer(Modifier.width(48.dp))
-                    Box(Modifier.width(300.dp)) { DonateCard() }
+                    Box(Modifier.width(320.dp)) { DonateCard() }
                 }
             }
         }
@@ -227,6 +227,9 @@ private fun DonateCard() {
         }
         Spacer(Modifier.height(10.dp))
         Text("— наведи камеру телефона", color = Text2, fontSize = 13.sp, textAlign = TextAlign.Center)
+        Spacer(Modifier.height(4.dp))
+        Text("Бесплатно навсегда, донат — по желанию ❤️", color = Text2.copy(alpha = 0.75f),
+            fontSize = 12.sp, textAlign = TextAlign.Center)
     }
 }
 
