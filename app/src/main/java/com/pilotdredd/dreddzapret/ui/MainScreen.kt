@@ -133,7 +133,7 @@ fun MainScreen(
             Modifier.fillMaxSize().padding(top = if (festive) 96.dp else 64.dp, bottom = 16.dp)
         ) {
             val wide = maxWidth > maxHeight
-            if (wide) HeroLayout(s, onToggle, onPick, onUpdate, powerFocus) else Row(
+            if (wide) HeroLayout(s, onToggle, onPick, onUpdate, powerFocus, onQr = { showQr = true }) else Row(
                 Modifier.fillMaxSize(),
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically
@@ -428,17 +428,17 @@ fun DonateQrDialog(onClose: () -> Unit) {
                 .padding(28.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Text("Поддержать DreddZapret", color = Text1, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+            Text("Нравится DreddZapret TV? Угости автора кофе ☕", color = Text1, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(6.dp))
             Text(
-                "Наведи камеру телефона на код — откроется оплата.\nДобровольно, программа бесплатная ❤️",
+                "Наведи камеру телефона на код — откроется оплата.\nБесплатно навсегда, донат — по желанию ❤️",
                 color = Text2, fontSize = 14.sp, textAlign = TextAlign.Center
             )
             Spacer(Modifier.height(18.dp))
             Box(Modifier.clip(RoundedCornerShape(16.dp)).background(Color.White).padding(10.dp)) {
                 Image(
                     painterResource(R.drawable.donate_qr), contentDescription = "QR на кофе",
-                    modifier = Modifier.size(240.dp)
+                    modifier = Modifier.size(300.dp)
                 )
             }
             Spacer(Modifier.height(18.dp))
@@ -453,6 +453,7 @@ fun DonateQrDialog(onClose: () -> Unit) {
 @Composable
 private fun HeroLayout(
     s: UiState, onToggle: () -> Unit, onPick: () -> Unit, onUpdate: () -> Unit, focus: FocusRequester,
+    onQr: () -> Unit,
 ) {
     val on = s.status == Status.ON
     Box(Modifier.fillMaxSize()) {
@@ -489,7 +490,7 @@ private fun HeroLayout(
             }
         }
 
-        Box(Modifier.align(Alignment.BottomEnd).padding(end = 40.dp, bottom = 22.dp)) { DonateCorner() }
+        Box(Modifier.align(Alignment.BottomEnd).padding(end = 40.dp, bottom = 22.dp)) { DonateCorner(onQr) }
     }
 }
 
@@ -585,13 +586,21 @@ private fun HeroArt(on: Boolean, busy: Boolean, modifier: Modifier) {
     }
 }
 
-/** QR «на кофе» в правом нижнем углу — заметно, но тише главной кнопки. */
+/** QR «на кофе» в правом нижнем углу. Можно выбрать пультом: ОК — показать QR крупно. */
 @Composable
-private fun DonateCorner() {
+private fun DonateCorner(onOpen: () -> Unit) {
+    var focused by remember { mutableStateOf(false) }
+    val scale by animateFloatAsState(if (focused) 1.04f else 1f, tween(150), label = "qr")
+    val shape = RoundedCornerShape(16.dp)
     Row(
-        Modifier.clip(RoundedCornerShape(16.dp))
-            .background(Surface.copy(alpha = 0.5f))
-            .border(1.dp, SurfaceLine, RoundedCornerShape(16.dp))
+        Modifier.scale(scale).clip(shape)
+            .background(Surface.copy(alpha = if (focused) 0.85f else 0.5f))
+            .border(if (focused) 3.dp else 1.dp, if (focused) Color.White else SurfaceLine, shape)
+            .onFocusChanged { focused = it.isFocused }
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null, onClick = onOpen
+            )
             .padding(10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -605,6 +614,11 @@ private fun DonateCorner() {
             Text("— наведи камеру телефона", color = Text2, fontSize = 12.sp)
             Spacer(Modifier.height(4.dp))
             Text("Бесплатно навсегда, донат — по желанию ❤️", color = Text2.copy(alpha = 0.75f), fontSize = 11.sp)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                if (focused) "ОК — показать крупно" else "Выбери пультом, чтобы увеличить",
+                color = if (focused) OrangeLight else Text2.copy(alpha = 0.6f), fontSize = 11.sp
+            )
         }
     }
 }
