@@ -29,7 +29,7 @@
     </queries>
 
     <application
-        android:label="DreddZapret"
+        android:label="DreddZapret TV"
         android:icon="@drawable/ic_launcher"
         android:banner="@drawable/tv_banner"
         android:supportsRtl="true"

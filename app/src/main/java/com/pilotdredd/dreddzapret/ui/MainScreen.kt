@@ -111,16 +111,23 @@ fun MainScreen(
             LogoMark()
             Spacer(Modifier.width(12.dp))
             Column {
-                Text("DreddZapret", color = Text1, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("DreddZapret", color = Text1, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.width(8.dp))
+                    TvBadge()
+                }
                 Text("YouTube без тормозов", color = Text2, fontSize = 13.sp)
             }
             Spacer(Modifier.weight(1f))
             Text("v${s.version}", color = Text2.copy(alpha = 0.7f), fontSize = 12.sp)
         }
 
-        // Центр
+        // Центр. На широком экране (ТВ) справа — постоянная карточка с QR «на кофе».
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+        val wide = maxWidth > maxHeight
+        Row(Modifier.fillMaxSize()) {
         Column(
-            Modifier.fillMaxSize().padding(horizontal = 32.dp),
+            Modifier.weight(1f).fillMaxHeight().padding(horizontal = 32.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
@@ -155,8 +162,16 @@ fun MainScreen(
             Spacer(Modifier.height(22.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 Pill("Подобрать заново", enabled = !s.picking, onClick = onPick)
-                Pill("☕  На кофе", accent = true, onClick = { if (s.isTv) showQr = true else onDonateLink() })
+                if (!wide) Pill("☕  На кофе", accent = true, onClick = { if (s.isTv) showQr = true else onDonateLink() })
             }
+        }
+        if (wide) {
+            Box(
+                Modifier.width(310.dp).fillMaxHeight().padding(end = 40.dp, top = 40.dp),
+                contentAlignment = Alignment.Center
+            ) { DonateCard() }
+        }
+        }
         }
 
         // Подвал: стратегия мелко — пригодится, если человек пишет в поддержку
@@ -170,6 +185,44 @@ fun MainScreen(
         if (festive) Garland(Modifier.align(Alignment.TopCenter))
 
         if (showQr) DonateQrDialog(onClose = { showQr = false })
+    }
+}
+
+@Composable
+private fun TvBadge() {
+    Box(
+        Modifier.clip(RoundedCornerShape(6.dp))
+            .background(Brush.linearGradient(listOf(Orange, OrangeLight)))
+            .padding(horizontal = 7.dp, vertical = 1.dp)
+    ) {
+        Text("TV", color = BgTop, fontSize = 15.sp, fontWeight = FontWeight.Black)
+    }
+}
+
+/** Постоянная карточка на ТВ: QR на CloudTips + короткий текст. Не фокусируется — не мешает пульту. */
+@Composable
+private fun DonateCard() {
+    Column(
+        Modifier
+            .clip(RoundedCornerShape(22.dp))
+            .background(Surface.copy(alpha = 0.55f))
+            .border(1.dp, SurfaceLine, RoundedCornerShape(22.dp))
+            .padding(horizontal = 20.dp, vertical = 18.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text("Нравится?", color = Text1, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+        Text("Угости автора кофе ☕", color = OrangeLight, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+        Spacer(Modifier.height(12.dp))
+        Box(Modifier.clip(RoundedCornerShape(14.dp)).background(Color.White).padding(8.dp)) {
+            Image(
+                painterResource(R.drawable.donate_qr), contentDescription = "QR: поддержать проект",
+                modifier = Modifier.size(150.dp)
+            )
+        }
+        Spacer(Modifier.height(10.dp))
+        Text("Наведи камеру телефона", color = Text2, fontSize = 13.sp, textAlign = TextAlign.Center)
+        Text("Бесплатно навсегда, донат — по желанию ❤️", color = Text2.copy(alpha = 0.8f),
+            fontSize = 11.sp, textAlign = TextAlign.Center, maxLines = 1)
     }
 }
 

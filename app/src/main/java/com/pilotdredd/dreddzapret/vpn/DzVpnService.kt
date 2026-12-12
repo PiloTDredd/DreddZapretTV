@@ -52,7 +52,7 @@ class DzVpnService : VpnService() {
             dpi = d
 
             val b = Builder()
-                .setSession("DreddZapret")
+                .setSession("DreddZapret TV")
                 .setMtu(MTU)
                 .addAddress("10.111.222.1", 32)
                 .addRoute("0.0.0.0", 0)
@@ -130,7 +130,7 @@ class DzVpnService : VpnService() {
         )
         val n: Notification = (if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, CHANNEL)
             else @Suppress("DEPRECATION") Notification.Builder(this))
-            .setContentTitle("DreddZapret включён")
+            .setContentTitle("DreddZapret TV включён")
             .setContentText("YouTube работает через обход")
             .setSmallIcon(R.drawable.ic_stat)
             .setContentIntent(open)
