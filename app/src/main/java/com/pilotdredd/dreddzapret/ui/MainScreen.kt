@@ -104,6 +104,8 @@ fun MainScreen(
         }
         val festive = isSnowSeason()
         if (festive) Snowfall()
+        val conf = androidx.compose.ui.platform.LocalConfiguration.current
+        val wideScreen = conf.screenWidthDp > conf.screenHeightDp
 
         // Шапка
         Row(
@@ -119,7 +121,8 @@ fun MainScreen(
                     Spacer(Modifier.width(8.dp))
                     TvBadge()
                 }
-                Text("YouTube без тормозов", color = Text2, fontSize = 13.sp)
+                // На ТВ эта фраза — крупный заголовок слева, в шапке не дублируем
+                if (!wideScreen) Text("YouTube без тормозов", color = Text2, fontSize = 13.sp)
             }
             Spacer(Modifier.weight(1f))
             Text("v${s.version}", color = Text2.copy(alpha = 0.7f), fontSize = 12.sp)
@@ -130,7 +133,7 @@ fun MainScreen(
             Modifier.fillMaxSize().padding(top = if (festive) 96.dp else 64.dp, bottom = 16.dp)
         ) {
             val wide = maxWidth > maxHeight
-            Row(
+            if (wide) HeroLayout(s, onToggle, onPick, onUpdate, powerFocus) else Row(
                 Modifier.fillMaxSize(),
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically
@@ -342,11 +345,12 @@ private fun PowerButton(
 @Composable
 private fun PowerIcon(color: Color, modifier: Modifier) {
     Canvas(modifier) {
-        val w = 7.dp.toPx()
+        // Толщина линии — от размера значка, чтобы и маленький читался
+        val w = size.minDimension * 0.09f
         drawArc(
             color = color, startAngle = -60f, sweepAngle = 300f, useCenter = false,
-            topLeft = Offset(w, w + 4.dp.toPx()),
-            size = androidx.compose.ui.geometry.Size(size.width - 2 * w, size.height - 2 * w - 4.dp.toPx()),
+            topLeft = Offset(w, w + size.height * 0.05f),
+            size = androidx.compose.ui.geometry.Size(size.width - 2 * w, size.height - 2 * w - size.height * 0.05f),
             style = Stroke(w, cap = StrokeCap.Round)
         )
         drawLine(color, Offset(size.width / 2, 0f + w / 2), Offset(size.width / 2, size.height * 0.45f), w, StrokeCap.Round)
@@ -439,6 +443,168 @@ fun DonateQrDialog(onClose: () -> Unit) {
             }
             Spacer(Modifier.height(18.dp))
             Pill("Закрыть", onClick = onClose, modifier = Modifier.focusRequester(focus))
+        }
+    }
+}
+
+
+// ---------- Вариант A для ТВ: «герой слева» ----------
+
+@Composable
+private fun HeroLayout(
+    s: UiState, onToggle: () -> Unit, onPick: () -> Unit, onUpdate: () -> Unit, focus: FocusRequester,
+) {
+    val on = s.status == Status.ON
+    Box(Modifier.fillMaxSize()) {
+        // Справа — крупный полупрозрачный значок «play»: заполняет пустоту, при включении светится
+        HeroArt(on = on, busy = s.picking || s.status == Status.STARTING,
+            modifier = Modifier.align(Alignment.CenterEnd).padding(end = 170.dp)
+                .offset(y = (-56).dp).size(230.dp))
+
+        Column(Modifier.align(Alignment.CenterStart).padding(start = 92.dp).widthIn(max = 540.dp)) {
+            Text(
+                "YouTube\nбез тормозов", color = Text1, fontSize = 46.sp,
+                lineHeight = 50.sp, fontWeight = FontWeight.Bold
+            )
+            Spacer(Modifier.height(16.dp))
+            StatusLine(s)
+            if (s.progress != null) {
+                Spacer(Modifier.height(12.dp))
+                ProgressLine(s.progress)
+            }
+            Spacer(Modifier.height(26.dp))
+            BigButton(s, onToggle, Modifier.focusRequester(focus))
+            Spacer(Modifier.height(18.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                when (val u = s.update) {
+                    is Updater.State.Available ->
+                        Pill("⬇  Обновить до ${u.version}", accent = true, onClick = onUpdate)
+                    is Updater.State.Downloading ->
+                        Pill("Скачиваю… ${(u.progress * 100).toInt()}%", enabled = false, onClick = {})
+                    is Updater.State.Installing ->
+                        Pill("Устанавливаю…", enabled = false, onClick = {})
+                    else -> {}
+                }
+                Pill("Подобрать заново", enabled = !s.picking, onClick = onPick)
+            }
+        }
+
+        Box(Modifier.align(Alignment.BottomEnd).padding(end = 40.dp, bottom = 22.dp)) { DonateCorner() }
+    }
+}
+
+@Composable
+private fun StatusLine(s: UiState) {
+    val (text, color) = when {
+        s.picking -> (s.message.ifEmpty { "Подбираю настройку…" }) to OrangeLight
+        s.status == Status.ON -> "Работает — можно открывать YouTube" to Green
+        s.status == Status.STARTING -> "Включаю…" to OrangeLight
+        s.status == Status.ERROR -> (s.message.ifEmpty { "Не получилось включить" }) to Orange
+        else -> "Сейчас выключено" to Text2
+    }
+    val inf = rememberInfiniteTransition(label = "dot")
+    val pulse by inf.animateFloat(0.4f, 1f, infiniteRepeatable(tween(900), RepeatMode.Reverse), label = "p")
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(
+            Modifier.size(10.dp).clip(CircleShape)
+                .background(color.copy(alpha = if (s.status == Status.ON || s.picking) pulse else 1f))
+        )
+        Spacer(Modifier.width(10.dp))
+        Text(text, color = color, fontSize = 18.sp)
+    }
+    // Итог подбора и другие сообщения — второй строкой
+    if (!s.picking && s.status != Status.ERROR && s.message.isNotEmpty()) {
+        Spacer(Modifier.height(6.dp))
+        Text(s.message, color = Text2, fontSize = 14.sp)
+    }
+}
+
+/** Широкая главная кнопка. Выключено — оранжевая «Включить», включено — тёмная «Выключить». */
+@Composable
+private fun BigButton(s: UiState, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    var focused by remember { mutableStateOf(false) }
+    val on = s.status == Status.ON
+    val busy = s.picking || s.status == Status.STARTING
+    val scale by animateFloatAsState(if (focused) 1.05f else 1f, tween(150), label = "big")
+    val shape = RoundedCornerShape(50)
+    Row(
+        modifier
+            .scale(scale)
+            .height(66.dp)
+            .widthIn(min = 300.dp)
+            .clip(shape)
+            .background(
+                if (on || busy) Brush.linearGradient(listOf(Surface, Surface))
+                else Brush.linearGradient(listOf(Orange, OrangeLight))
+            )
+            .border(
+                if (focused) 3.dp else 1.5.dp,
+                if (focused) Color.White else if (on || busy) SurfaceLine else OrangeLight, shape
+            )
+            .onFocusChanged { focused = it.isFocused }
+            .clickable(
+                enabled = !s.picking,
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null, onClick = onClick
+            )
+            .padding(horizontal = 36.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center
+    ) {
+        val fg = if (on || busy) Text1 else BgTop
+        PowerIcon(fg, Modifier.size(26.dp))
+        Spacer(Modifier.width(14.dp))
+        Text(
+            when { s.picking -> "Подбираю…"; s.status == Status.STARTING -> "Включаю…"; on -> "Выключить"; else -> "Включить" },
+            color = fg, fontSize = 22.sp, fontWeight = FontWeight.Bold
+        )
+    }
+}
+
+/** Декоративный значок справа: круг с треугольником «play». */
+@Composable
+private fun HeroArt(on: Boolean, busy: Boolean, modifier: Modifier) {
+    val inf = rememberInfiniteTransition(label = "art")
+    val breathe by inf.animateFloat(0.6f, 1f, infiniteRepeatable(tween(1800, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "b")
+    val accent = when { on -> Orange; busy -> OrangeLight; else -> GlowBlue }
+    Canvas(modifier) {
+        val r = size.minDimension / 2
+        val c = Offset(size.width / 2, size.height / 2)
+        drawCircle(
+            Brush.radialGradient(listOf(accent.copy(alpha = (if (on) 0.35f else 0.18f) * breathe), Color.Transparent), c, r * 1.4f),
+            radius = r * 1.4f, center = c
+        )
+        drawCircle(accent.copy(alpha = if (on) 0.9f else 0.35f), radius = r * 0.78f, center = c, style = Stroke(3.dp.toPx()))
+        val tri = androidx.compose.ui.graphics.Path().apply {
+            moveTo(c.x - r * 0.22f, c.y - r * 0.32f)
+            lineTo(c.x + r * 0.34f, c.y)
+            lineTo(c.x - r * 0.22f, c.y + r * 0.32f)
+            close()
+        }
+        drawPath(tri, accent.copy(alpha = if (on) 0.95f else 0.35f))
+    }
+}
+
+/** QR «на кофе» в правом нижнем углу — заметно, но тише главной кнопки. */
+@Composable
+private fun DonateCorner() {
+    Row(
+        Modifier.clip(RoundedCornerShape(16.dp))
+            .background(Surface.copy(alpha = 0.5f))
+            .border(1.dp, SurfaceLine, RoundedCornerShape(16.dp))
+            .padding(10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(Modifier.clip(RoundedCornerShape(8.dp)).background(Color.White).padding(5.dp)) {
+            Image(painterResource(R.drawable.donate_qr), contentDescription = "QR: поддержать проект",
+                modifier = Modifier.size(84.dp))
+        }
+        Spacer(Modifier.width(12.dp))
+        Column {
+            Text("Нравится? Угости автора кофе ☕", color = Text1, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Text("— наведи камеру телефона", color = Text2, fontSize = 12.sp)
+            Spacer(Modifier.height(4.dp))
+            Text("Бесплатно навсегда, донат — по желанию ❤️", color = Text2.copy(alpha = 0.75f), fontSize = 11.sp)
         }
     }
 }
