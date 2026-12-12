@@ -6,27 +6,14 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.net.VpnService
 import android.os.Bundle
-import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.window.Dialog
-import androidx.compose.foundation.layout.*
-import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.lifecycleScope
 import com.pilotdredd.dreddzapret.engine.ByeDpi
+import com.pilotdredd.dreddzapret.ui.MainScreen
+import com.pilotdredd.dreddzapret.ui.UiState
 import com.pilotdredd.dreddzapret.engine.Strategies
 import com.pilotdredd.dreddzapret.engine.Tester
 import com.pilotdredd.dreddzapret.vpn.DzVpnService
@@ -38,6 +25,7 @@ import kotlinx.coroutines.withContext
 class MainActivity : ComponentActivity() {
     private val picking = MutableStateFlow(false)
     private val pickText = MutableStateFlow("")
+    private val pickProgress = MutableStateFlow(0f)
     private var enableAfterPermission = false
 
     private val vpnPermission = registerForActivityResult(
@@ -55,49 +43,21 @@ class MainActivity : ComponentActivity() {
             val msg by AppState.message.collectAsState()
             val isPicking by picking.collectAsState()
             val pText by pickText.collectAsState()
+            val progress by pickProgress.collectAsState()
             MainScreen(
-                status = status,
-                message = if (isPicking) pText else msg.ifEmpty { pText },
-                strategy = AppState.strategy(this),
-                picking = isPicking,
+                s = UiState(
+                    status = status,
+                    picking = isPicking,
+                    progress = if (isPicking) progress else null,
+                    message = if (isPicking) pText else msg.ifEmpty { pText },
+                    strategy = AppState.strategy(this),
+                    isTv = isTv(),
+                    version = BuildConfig.VERSION_NAME,
+                ),
                 onToggle = { toggle() },
                 onPick = { autopick(enableAfter = false) },
-                isTv = isTv(),
                 onDonateLink = { openDonate() },
             )
-        }
-        handleDebug(intent)
-    }
-
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        handleDebug(intent)
-    }
-
-    /**
-     * Только в отладочной сборке, для подбора с ПК по adb:
-     *  --es probe "стр1|стр2"  — проверить список стратегий и записать результат в лог
-     *  --es apply "стратегия"  — сохранить стратегию и перезапустить VPN
-     *  --es cluster "sn-xxx"   — задать кластер видеосерверов вручную
-     */
-    private fun handleDebug(i: Intent?) {
-        if (!BuildConfig.DEBUG || i == null) return
-        i.getStringExtra("apply")?.let { s ->
-            AppState.setStrategy(this, s)
-            if (AppState.status.value == Status.ON) DzVpnService.stop(this)
-            lifecycleScope.launch { kotlinx.coroutines.delay(1500); DzVpnService.start(this@MainActivity) }
-        }
-        val list = i.getStringExtra("probe")?.split("|")?.map { it.trim() }?.filter { it.isNotEmpty() } ?: return
-        i.removeExtra("probe")
-        lifecycleScope.launch {
-            val dpi = ByeDpi(this@MainActivity, 10811)
-            for (s in list) {
-                if (!withContext(Dispatchers.IO) { dpi.start(s) }) { Log.i("probe", "FAILSTART $s"); continue }
-                val r = Tester.check(10811)
-                withContext(Dispatchers.IO) { dpi.stop() }
-                Log.i("probe", "RES ok=${r.ok}/${r.total} video=${r.videoOk} fail=${r.failed.joinToString(",") { it.substringBefore('.') }} :: $s")
-            }
-            Log.i("probe", "DONE")
         }
     }
 
@@ -135,6 +95,7 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             val ctx: Context = this@MainActivity
             Tester.reset()
+            pickProgress.value = 0f
             pickText.value = "Проверяю YouTube без обхода…"
             val direct = Tester.check(null)
             if (direct.allOk) {
@@ -147,7 +108,8 @@ class MainActivity : ComponentActivity() {
             var best: Pair<String, Tester.Result>? = null
             val all = Strategies.list
             for ((i, s) in all.withIndex()) {
-                pickText.value = "Подбираю: ${i + 1} из ${all.size}…"
+                pickText.value = "Пробую вариант ${i + 1} из ${all.size}…"
+                pickProgress.value = (i + 1f) / (all.size + 1f)
                 val started = withContext(Dispatchers.IO) { dpi.start(s) }
                 if (!started) continue
                 val r = Tester.check(10810)
@@ -164,7 +126,7 @@ class MainActivity : ComponentActivity() {
                 return@launch
             }
             AppState.setStrategy(ctx, b.first)
-            pickText.value = if (b.second.allOk) "Готово: нашёл рабочую стратегию ✅"
+            pickText.value = if (b.second.allOk) "Готово: нашёл рабочую настройку ✅"
                 else "Лучшее, что нашёл: ${b.second.ok} из ${b.second.total} проверок"
             if (AppState.status.value == Status.ON) {
                 DzVpnService.stop(ctx); DzVpnService.start(ctx)
@@ -174,100 +136,3 @@ class MainActivity : ComponentActivity() {
 }
 
 const val DONATE_URL = "https://pay.cloudtips.ru/p/129557e1"
-
-private val Navy = Color(0xFF0B1530)
-private val Accent = Color(0xFFFF8A1F)
-private val Muted = Color(0xFF9AA4BF)
-private val Green = Color(0xFF3DDC84)
-
-@Composable
-fun MainScreen(
-    status: Status,
-    message: String,
-    strategy: String,
-    picking: Boolean,
-    onToggle: () -> Unit,
-    onPick: () -> Unit,
-    isTv: Boolean,
-    onDonateLink: () -> Unit,
-) {
-    var showQr by remember { mutableStateOf(false) }
-    val focus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
-    val on = status == Status.ON
-    MaterialTheme(colorScheme = darkColorScheme(primary = Accent, background = Navy)) {
-        Column(
-            Modifier.fillMaxSize().background(Navy).padding(32.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center
-        ) {
-            Text("DreddZapret", color = Color.White, fontSize = 32.sp)
-            Text("YouTube без тормозов", color = Muted, fontSize = 16.sp)
-            Spacer(Modifier.height(24.dp))
-            Text(
-                when (status) {
-                    Status.ON -> "Включено"
-                    Status.STARTING -> "Включаю…"
-                    Status.ERROR -> "Ошибка"
-                    Status.OFF -> "Выключено"
-                },
-                color = when (status) { Status.ON -> Green; Status.ERROR -> Accent; else -> Muted },
-                fontSize = 20.sp
-            )
-            Spacer(Modifier.height(24.dp))
-            Button(
-                onClick = onToggle,
-                enabled = !picking,
-                modifier = Modifier.height(64.dp).widthIn(min = 260.dp).focusRequester(focus)
-            ) {
-                Text(if (on) "Выключить" else "Включить", fontSize = 20.sp)
-            }
-            Spacer(Modifier.height(12.dp))
-            OutlinedButton(onClick = onPick, enabled = !picking, modifier = Modifier.widthIn(min = 260.dp)) {
-                Text("Подобрать заново", fontSize = 16.sp)
-            }
-            Spacer(Modifier.height(20.dp))
-            if (picking) {
-                CircularProgressIndicator(color = Accent)
-                Spacer(Modifier.height(12.dp))
-            }
-            if (message.isNotEmpty()) {
-                Text(message, color = Color.White, fontSize = 16.sp, textAlign = TextAlign.Center)
-            }
-            Spacer(Modifier.height(16.dp))
-            Text("Стратегия: $strategy", color = Muted, fontSize = 12.sp)
-            Spacer(Modifier.height(20.dp))
-            // На ТВ — QR (сканировать телефоном), на телефоне — сразу ссылка
-            TextButton(onClick = { if (isTv) showQr = true else onDonateLink() }) {
-                Text("☕ Поддержать: на кофе", color = Accent, fontSize = 16.sp)
-            }
-        }
-        if (showQr) DonateQrDialog(onClose = { showQr = false })
-    }
-}
-
-@Composable
-fun DonateQrDialog(onClose: () -> Unit) {
-    val focus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
-    Dialog(onDismissRequest = onClose) {
-        Column(
-            Modifier.background(Navy).padding(24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Text("Поддержать DreddZapret", color = Color.White, fontSize = 22.sp)
-            Spacer(Modifier.height(6.dp))
-            Text(
-                "Наведи камеру телефона на код — откроется оплата.\nДобровольно, программа бесплатная ❤️",
-                color = Muted, fontSize = 14.sp, textAlign = TextAlign.Center
-            )
-            Spacer(Modifier.height(16.dp))
-            Image(
-                painterResource(R.drawable.donate_qr), contentDescription = "QR на кофе",
-                modifier = Modifier.size(260.dp).background(Color.White)
-            )
-            Spacer(Modifier.height(16.dp))
-            Button(onClick = onClose, modifier = Modifier.focusRequester(focus)) { Text("Закрыть") }
-        }
-    }
-}

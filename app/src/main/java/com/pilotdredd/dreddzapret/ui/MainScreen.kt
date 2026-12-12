@@ -1,0 +1,348 @@
+package com.pilotdredd.dreddzapret.ui
+
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import com.pilotdredd.dreddzapret.R
+import com.pilotdredd.dreddzapret.Status
+
+// Палитра в стиле роликов PILOTDREDD: тёмно-синий, синее и оранжевое свечение
+private val BgTop = Color(0xFF060B1C)
+private val BgBottom = Color(0xFF0D1A3A)
+private val GlowBlue = Color(0xFF2F6BFF)
+private val Orange = Color(0xFFFF8A1F)
+private val OrangeLight = Color(0xFFFFB547)
+private val Green = Color(0xFF4ADE80)
+private val Text1 = Color(0xFFF4F6FB)
+private val Text2 = Color(0xFF9AA4BF)
+private val Surface = Color(0xFF16244A)
+private val SurfaceLine = Color(0xFF2A3B6B)
+
+data class UiState(
+    val status: Status,
+    val picking: Boolean,
+    /** 0..1 во время подбора, иначе null */
+    val progress: Float?,
+    val message: String,
+    val strategy: String,
+    val isTv: Boolean,
+    val version: String,
+)
+
+@Composable
+fun MainScreen(
+    s: UiState,
+    onToggle: () -> Unit,
+    onPick: () -> Unit,
+    onDonateLink: () -> Unit,
+) {
+    var showQr by remember { mutableStateOf(false) }
+    val powerFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { powerFocus.requestFocus() } }
+
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(Brush.verticalGradient(listOf(BgTop, BgBottom)))
+    ) {
+        // Мягкое свечение: синее сверху слева, оранжевое снизу справа
+        Canvas(Modifier.fillMaxSize()) {
+            drawCircle(
+                Brush.radialGradient(
+                    listOf(GlowBlue.copy(alpha = 0.22f), Color.Transparent),
+                    center = Offset(size.width * 0.15f, size.height * 0.1f), radius = size.maxDimension * 0.55f
+                ),
+                radius = size.maxDimension * 0.55f, center = Offset(size.width * 0.15f, size.height * 0.1f)
+            )
+            drawCircle(
+                Brush.radialGradient(
+                    listOf(Orange.copy(alpha = 0.13f), Color.Transparent),
+                    center = Offset(size.width * 0.9f, size.height * 0.95f), radius = size.maxDimension * 0.5f
+                ),
+                radius = size.maxDimension * 0.5f, center = Offset(size.width * 0.9f, size.height * 0.95f)
+            )
+        }
+        if (isSnowSeason()) Snowfall()
+
+        // Шапка
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 40.dp, vertical = 28.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            LogoMark()
+            Spacer(Modifier.width(12.dp))
+            Column {
+                Text("DreddZapret", color = Text1, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                Text("YouTube без тормозов", color = Text2, fontSize = 13.sp)
+            }
+            Spacer(Modifier.weight(1f))
+            Text("v${s.version}", color = Text2.copy(alpha = 0.7f), fontSize = 12.sp)
+        }
+
+        // Центр
+        Column(
+            Modifier.fillMaxSize().padding(horizontal = 32.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Spacer(Modifier.height(40.dp))
+            PowerButton(
+                status = s.status, busy = s.picking,
+                onClick = onToggle, modifier = Modifier.focusRequester(powerFocus)
+            )
+            Spacer(Modifier.height(28.dp))
+            val (title, color) = when {
+                s.picking -> "Подбираю настройку…" to OrangeLight
+                s.status == Status.ON -> "YouTube работает" to Green
+                s.status == Status.STARTING -> "Включаю…" to OrangeLight
+                s.status == Status.ERROR -> "Не получилось включить" to Orange
+                else -> "Обход выключен" to Text1
+            }
+            Text(title, color = color, fontSize = 28.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(8.dp))
+            val hint = s.message.ifEmpty {
+                when (s.status) {
+                    Status.ON -> "Можно открывать YouTube"
+                    Status.OFF -> if (s.isTv) "Нажми на кнопку пультом" else "Нажми на кнопку"
+                    else -> ""
+                }
+            }
+            Text(
+                hint, color = Text2, fontSize = 16.sp, textAlign = TextAlign.Center,
+                modifier = Modifier.widthIn(max = 560.dp).heightIn(min = 22.dp)
+            )
+            Spacer(Modifier.height(18.dp))
+            ProgressLine(s.progress)
+            Spacer(Modifier.height(26.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                Pill("Подобрать заново", enabled = !s.picking, onClick = onPick)
+                Pill("☕  На кофе", accent = true, onClick = { if (s.isTv) showQr = true else onDonateLink() })
+            }
+        }
+
+        // Подвал: стратегия мелко — пригодится, если человек пишет в поддержку
+        Text(
+            "Стратегия: ${s.strategy}",
+            color = Text2.copy(alpha = 0.45f), fontSize = 11.sp, fontFamily = FontFamily.Monospace,
+            textAlign = TextAlign.Center, maxLines = 1,
+            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 18.dp, start = 24.dp, end = 24.dp)
+        )
+
+        if (showQr) DonateQrDialog(onClose = { showQr = false })
+    }
+}
+
+@Composable
+private fun LogoMark() {
+    Box(
+        Modifier.size(40.dp).clip(RoundedCornerShape(12.dp))
+            .background(Brush.linearGradient(listOf(Orange, OrangeLight))),
+        contentAlignment = Alignment.Center
+    ) {
+        Text("D", color = BgTop, fontSize = 22.sp, fontWeight = FontWeight.Black)
+    }
+}
+
+/** Большая круглая кнопка питания. Фокус пульта — увеличение и белое кольцо. */
+@Composable
+private fun PowerButton(status: Status, busy: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    var focused by remember { mutableStateOf(false) }
+    val on = status == Status.ON
+    val working = busy || status == Status.STARTING
+    val inf = rememberInfiniteTransition(label = "power")
+    val breathe by inf.animateFloat(
+        0.55f, 1f, infiniteRepeatable(tween(1600, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "breathe"
+    )
+    val spin by inf.animateFloat(
+        0f, 360f, infiniteRepeatable(tween(1100, easing = LinearEasing)), label = "spin"
+    )
+    val scale by animateFloatAsState(if (focused) 1.07f else 1f, tween(160), label = "scale")
+    val fill by animateColorAsState(if (on) Orange else Surface, tween(400), label = "fill")
+    val icon by animateColorAsState(if (on) BgTop else Text1, tween(400), label = "icon")
+    val size: Dp = 190.dp
+
+    Box(contentAlignment = Alignment.Center, modifier = Modifier.size(size + 70.dp)) {
+        // Свечение вокруг включённой кнопки
+        Canvas(Modifier.fillMaxSize()) {
+            val glow = if (on) Orange else if (working) OrangeLight else GlowBlue
+            val a = when { on -> 0.45f * breathe; working -> 0.3f; else -> 0.12f }
+            drawCircle(Brush.radialGradient(listOf(glow.copy(alpha = a), Color.Transparent)))
+            if (working) {
+                val stroke = 5.dp.toPx()
+                val inset = (this.size.minDimension - (size.toPx() + 22.dp.toPx())) / 2
+                drawArc(
+                    color = OrangeLight, startAngle = spin, sweepAngle = 80f, useCenter = false,
+                    topLeft = Offset(inset, inset),
+                    size = androidx.compose.ui.geometry.Size(this.size.minDimension - 2 * inset, this.size.minDimension - 2 * inset),
+                    style = Stroke(stroke, cap = StrokeCap.Round)
+                )
+            }
+        }
+        Box(
+            modifier
+                .scale(scale)
+                .size(size)
+                .clip(CircleShape)
+                .background(
+                    if (on) Brush.linearGradient(listOf(Orange, OrangeLight))
+                    else Brush.linearGradient(listOf(fill, fill))
+                )
+                .border(
+                    width = if (focused) 4.dp else 2.dp,
+                    color = if (focused) Color.White else if (on) OrangeLight else SurfaceLine,
+                    shape = CircleShape
+                )
+                .onFocusChanged { focused = it.isFocused }
+                .clickable(
+                    enabled = !busy,
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null, onClick = onClick
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            PowerIcon(icon, Modifier.size(78.dp))
+        }
+    }
+}
+
+/** Значок питания: дуга + вертикальная черта. */
+@Composable
+private fun PowerIcon(color: Color, modifier: Modifier) {
+    Canvas(modifier) {
+        val w = 7.dp.toPx()
+        drawArc(
+            color = color, startAngle = -60f, sweepAngle = 300f, useCenter = false,
+            topLeft = Offset(w, w + 4.dp.toPx()),
+            size = androidx.compose.ui.geometry.Size(size.width - 2 * w, size.height - 2 * w - 4.dp.toPx()),
+            style = Stroke(w, cap = StrokeCap.Round)
+        )
+        drawLine(color, Offset(size.width / 2, 0f + w / 2), Offset(size.width / 2, size.height * 0.45f), w, StrokeCap.Round)
+    }
+}
+
+@Composable
+private fun ProgressLine(progress: Float?) {
+    val p by animateFloatAsState(progress ?: 0f, tween(400), label = "progress")
+    Box(
+        Modifier.width(380.dp).height(6.dp).clip(RoundedCornerShape(3.dp))
+            .background(if (progress == null) Color.Transparent else SurfaceLine)
+    ) {
+        if (progress != null) {
+            Box(
+                Modifier.fillMaxHeight().fillMaxWidth(p.coerceIn(0.02f, 1f))
+                    .background(Brush.horizontalGradient(listOf(Orange, OrangeLight)))
+            )
+        }
+    }
+}
+
+/** Кнопка-«таблетка», удобная для пульта: в фокусе подсвечивается и чуть растёт. */
+@Composable
+private fun Pill(
+    text: String, accent: Boolean = false, enabled: Boolean = true,
+    onClick: () -> Unit, modifier: Modifier = Modifier,
+) {
+    var focused by remember { mutableStateOf(false) }
+    val scale by animateFloatAsState(if (focused) 1.06f else 1f, tween(140), label = "pill")
+    val shape = RoundedCornerShape(50)
+    Box(
+        modifier
+            .scale(scale)
+            .clip(shape)
+            .background(
+                when {
+                    focused -> Color.White
+                    accent -> Orange.copy(alpha = 0.14f)
+                    else -> Surface.copy(alpha = 0.85f)
+                }
+            )
+            .border(1.5.dp, if (focused) Color.White else if (accent) Orange.copy(alpha = 0.6f) else SurfaceLine, shape)
+            .onFocusChanged { focused = it.isFocused }
+            .clickable(
+                enabled = enabled,
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null, onClick = onClick
+            )
+            .padding(horizontal = 26.dp, vertical = 13.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text, fontSize = 16.sp, fontWeight = FontWeight.Medium,
+            color = when {
+                !enabled -> Text2.copy(alpha = 0.5f)
+                focused -> BgTop
+                accent -> OrangeLight
+                else -> Text1
+            }
+        )
+    }
+}
+
+@Composable
+fun DonateQrDialog(onClose: () -> Unit) {
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+    Dialog(onDismissRequest = onClose) {
+        Column(
+            Modifier
+                .clip(RoundedCornerShape(24.dp))
+                .background(Brush.verticalGradient(listOf(BgBottom, BgTop)))
+                .border(1.dp, SurfaceLine, RoundedCornerShape(24.dp))
+                .padding(28.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text("Поддержать DreddZapret", color = Text1, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "Наведи камеру телефона на код — откроется оплата.\nДобровольно, программа бесплатная ❤️",
+                color = Text2, fontSize = 14.sp, textAlign = TextAlign.Center
+            )
+            Spacer(Modifier.height(18.dp))
+            Box(Modifier.clip(RoundedCornerShape(16.dp)).background(Color.White).padding(10.dp)) {
+                Image(
+                    painterResource(R.drawable.donate_qr), contentDescription = "QR на кофе",
+                    modifier = Modifier.size(240.dp)
+                )
+            }
+            Spacer(Modifier.height(18.dp))
+            Pill("Закрыть", onClick = onClose, modifier = Modifier.focusRequester(focus))
+        }
+    }
+}
