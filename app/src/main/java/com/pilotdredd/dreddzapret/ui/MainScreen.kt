@@ -425,23 +425,25 @@ fun DonateQrDialog(onClose: () -> Unit) {
                 .clip(RoundedCornerShape(24.dp))
                 .background(Brush.verticalGradient(listOf(BgBottom, BgTop)))
                 .border(1.dp, SurfaceLine, RoundedCornerShape(24.dp))
-                .padding(28.dp),
+                // Окно ниже экрана с запасом: многие ТВ обрезают края картинки
+                .heightIn(max = 470.dp)
+                .padding(horizontal = 28.dp, vertical = 18.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Text("Нравится DreddZapret TV? Угости автора кофе ☕", color = Text1, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+            Text("Нравится? Угости автора кофе ☕", color = Text1, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
             Spacer(Modifier.height(6.dp))
             Text(
                 "Наведи камеру телефона на код — откроется оплата.\nБесплатно навсегда, донат — по желанию ❤️",
-                color = Text2, fontSize = 14.sp, textAlign = TextAlign.Center
+                color = Text2, fontSize = 13.sp, textAlign = TextAlign.Center
             )
-            Spacer(Modifier.height(18.dp))
+            Spacer(Modifier.height(12.dp))
             Box(Modifier.clip(RoundedCornerShape(16.dp)).background(Color.White).padding(10.dp)) {
                 Image(
                     painterResource(R.drawable.donate_qr), contentDescription = "QR на кофе",
-                    modifier = Modifier.size(300.dp)
+                    modifier = Modifier.size(250.dp)
                 )
             }
-            Spacer(Modifier.height(18.dp))
+            Spacer(Modifier.height(12.dp))
             Pill("Закрыть", onClick = onClose, modifier = Modifier.focusRequester(focus))
         }
     }
