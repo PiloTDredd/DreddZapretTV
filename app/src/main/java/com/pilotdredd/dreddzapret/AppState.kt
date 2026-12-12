@@ -1,0 +1,23 @@
+package com.pilotdredd.dreddzapret
+
+import android.content.Context
+import com.pilotdredd.dreddzapret.engine.Strategies
+import kotlinx.coroutines.flow.MutableStateFlow
+
+enum class Status { OFF, STARTING, ON, ERROR }
+
+/** Общее состояние приложения (один процесс: UI и VPN-сервис). */
+object AppState {
+    val status = MutableStateFlow(Status.OFF)
+    val message = MutableStateFlow("")
+
+    private fun prefs(ctx: Context) = ctx.getSharedPreferences("dz", Context.MODE_PRIVATE)
+
+    fun strategy(ctx: Context): String =
+        prefs(ctx).getString("strategy", null) ?: Strategies.DEFAULT
+
+    fun setStrategy(ctx: Context, s: String) =
+        prefs(ctx).edit().putString("strategy", s).apply()
+
+    fun hasPicked(ctx: Context) = prefs(ctx).contains("strategy")
+}
