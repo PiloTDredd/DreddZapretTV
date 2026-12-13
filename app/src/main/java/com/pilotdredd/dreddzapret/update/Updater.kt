@@ -27,7 +27,8 @@ object Updater {
     private const val TAG = "updater"
     const val REPO = "PiloTDredd/DreddZapretTV"
     const val ASSET = "DreddZapretTV.apk"
-    private const val CHECK_EVERY_MS = 6 * 60 * 60 * 1000L
+    /** Проверяем при каждом открытии приложения; чаще раза в 5 минут не дёргаем GitHub (лимит 60 запросов в час). */
+    private const val CHECK_EVERY_MS = 5 * 60 * 1000L
 
     sealed interface State {
         data object Idle : State
@@ -52,7 +53,7 @@ object Updater {
 
     private fun prefs(ctx: Context) = ctx.getSharedPreferences("dz", Context.MODE_PRIVATE)
 
-    /** Проверить, есть ли новая версия. force=false — не чаще раза в 6 часов. */
+    /** Проверить, есть ли новая версия. force=false — не чаще раза в 5 минут. */
     suspend fun check(ctx: Context, force: Boolean = false) = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
         if (!force && now - prefs(ctx).getLong("update_checked", 0) < CHECK_EVERY_MS) {

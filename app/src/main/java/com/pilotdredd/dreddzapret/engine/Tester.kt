@@ -44,6 +44,8 @@ object Tester {
     data class Result(
         val ok: Int, val total: Int, val failed: List<String>, val videoOk: Int,
         val attempts: Int = 0, val connFails: Int = 0,
+        /** Видеосервер, с которого YouTube реально отдаёт видео этому человеку: null — пока не узнали. */
+        val localOk: Boolean? = null,
     ) {
         val allOk get() = ok == total
         /** Сайт и API открываются. */
@@ -52,12 +54,14 @@ object Tester {
         /** Провайдер временно закрыл адреса: вариант не виноват, проверку надо повторить позже. */
         val ipBlocked get() = ok == 0 && attempts > 0 && connFails * 2 >= attempts
         /** YouTube можно пользоваться: открывается и играет хоть с одного видеосервера. */
-        val usable get() = coreOk && videoOk > 0
+        val usable get() = coreOk && videoOk > 0 && localOk != false
         /** Сначала — чтобы YouTube работал, потом превью, потом число видеосерверов, потом остальное. */
-        val score get() = (if (usable) 1000 else 0) + (if (imagesOk) 500 else 0) + videoOk * 100 + ok
+        val score get() = (if (usable) 1000 else 0) + (if (imagesOk) 500 else 0) + (if (localOk == true) 300 else 0) + videoOk * 100 + ok
     }
 
     /** Имена видеосерверов: фильтру важно только имя *.googlevideo.com. */
+    private const val REDIRECTOR = "redirector.googlevideo.com"
+
     private val videoHosts = listOf(
         "rr1---sn-4g5e6nsz.googlevideo.com",
         "rr2---sn-n8v7kn7k.googlevideo.com",
@@ -71,7 +75,50 @@ object Tester {
     /** Для отладки с ПК: задать адреса вручную (например, кэш Google у провайдера). */
     @Volatile var forcedIps: List<InetAddress> = emptyList()
 
-    fun reset() { aliveIps = null }
+    fun reset() { aliveIps = null; localNode = null; nodeTries = 0 }
+
+    /**
+     * Свой видеосервер пользователя: YouTube отдаёт видео с ближайшего кэша Google, часто прямо у провайдера
+     * (rrN---sn-<код>.googlevideo.com). Общие адреса Google могут открываться, а этот — нет: тогда меню
+     * и превью грузятся, а видео — чёрный экран. Узнаём его у самого Google (report_mapping).
+     */
+    @Volatile private var localNode: Pair<String, List<InetAddress>>? = null
+    @Volatile private var nodeTries = 0
+    @Volatile private var dnsPort = 0
+    @Volatile private var dnsServer: String? = null
+    private const val MAX_NODE_TRIES = 6
+
+    private fun discoverNode(proxy: Proxy) {
+        val dns = dnsServer ?: return
+        if (localNode != null || nodeTries >= MAX_NODE_TRIES) return
+        nodeTries++
+        val ips = try { DnsProbe.query(dnsPort, dns, REDIRECTOR).take(2) } catch (_: Exception) { emptyList() }
+        for (ip in ips) {
+            val r = request(REDIRECTOR, ip, proxy, "/report_mapping?di=no", "GET") ?: continue
+            val body = r.substringAfter("\r\n\r\n", r)
+            val sn = Regex("""=>\s*(sn-[a-z0-9-]+)""").find(body)?.groupValues?.get(1)
+                ?: Regex("""\b(sn-[a-z0-9]+(?:-[a-z0-9]+)*)""").find(body)?.groupValues?.get(1)
+            if (sn == null) {
+                // Google отвечает кодом узла («1.2.3.4 => xxxx-xx (подсеть)»), а не именем sn-…: проверить
+                // такой узел пока не можем, но пишем в лог — по нему видно, с какого кэша идёт видео
+                // Только имя узла: в строке ещё IP и подсеть человека, а лог выкладывают публично
+                val node = body.lineSequence().firstOrNull { "=>" in it }
+                    ?.substringAfter("=>")?.trim()?.substringBefore(" ")
+                AppLog.add("tester", "узел видео у Google: ${node ?: "не понял ответ"}")
+                nodeTries = MAX_NODE_TRIES
+                return
+            }
+            val host = "rr1---$sn.googlevideo.com"
+            val hostIps = try { DnsProbe.query(dnsPort, dns, host).take(2) } catch (_: Exception) { emptyList() }
+            if (hostIps.isEmpty()) {
+                AppLog.add("tester", "видеосервер $host: DNS не дал адрес")
+                return
+            }
+            localNode = host to hostIps
+            AppLog.add("tester", "видеосервер провайдера: $host (${hostIps.joinToString { it.hostAddress ?: "" }})")
+            return
+        }
+    }
 
     private fun resolveAll(host: String): List<InetAddress> = try {
         InetAddress.getAllByName(host).filter { it is Inet4Address }
@@ -149,6 +196,8 @@ object Tester {
 
     /** Адреса сайта, API и превью от того же DNS, который получит YouTube внутри VPN. */
     suspend fun resolve(socksPort: Int, route: Route): Map<String, List<InetAddress>> = coroutineScope {
+        dnsPort = socksPort
+        dnsServer = route.dns.first()
         UI_HOSTS.map { h ->
             async(Dispatchers.IO) { h to DnsProbe.query(socksPort, route.dns.first(), h).take(3) }
         }.awaitAll().toMap()
@@ -172,21 +221,30 @@ object Tester {
         val proxy = socksPort?.let { Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", it)) }
             ?: Proxy.NO_PROXY
         val alive = aliveIps(ui.orEmpty())
-        val hosts = UI_HOSTS + videoHosts
+        val node = localNode
+        val hosts = UI_HOSTS + videoHosts + listOfNotNull(node?.first)
         val attempts = AtomicInteger()
         val connFails = AtomicInteger()
+        // Свой видеосервер ещё не знаем — спрашиваем у Google параллельно с проверкой (только через обход)
+        val discovery = if (node == null && socksPort != null) async { discoverNode(proxy) } else null
         val res = hosts.map { h ->
             async {
-                val ips = if (h in videoHosts) alive else ui?.get(h) ?: resolveAll(h).take(3)
+                val ips = when {
+                    h in videoHosts -> alive
+                    h == node?.first -> node.second
+                    else -> ui?.get(h) ?: resolveAll(h).take(3)
+                }
                 h to checkHost(h, ips, proxy, attempts, connFails)
             }
         }.awaitAll()
+        discovery?.await()
         val failed = res.filter { !it.second }.map { it.first }
         val videoOk = res.count { it.second && it.first in videoHosts }
         val ok = res.count { it.second }
-        AppLog.add("tester", "result $ok/${hosts.size} video=$videoOk/${videoHosts.size} via ${socksPort ?: "direct"}")
+        val localOk = node?.let { n -> n.first !in failed }
+        AppLog.add("tester", "result $ok/${hosts.size} video=$videoOk/${videoHosts.size}${if (localOk != null) " свой=${if (localOk) "да" else "НЕТ"}" else ""} via ${socksPort ?: "direct"}")
         if (failed.isNotEmpty()) AppLog.add("tester", "не прошли: ${failed.joinToString()}")
-        val r = Result(ok, hosts.size, failed, videoOk, attempts.get(), connFails.get())
+        val r = Result(ok, hosts.size, failed, videoOk, attempts.get(), connFails.get(), localOk)
         if (r.ipBlocked) AppLog.add("tester", "соединения не устанавливаются (${r.connFails} из ${r.attempts}): провайдер временно закрыл адреса")
         r
     }

@@ -30,6 +30,10 @@ object LogServer {
         appendLine("Устройство: ${Build.MANUFACTURER} ${Build.MODEL} · Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) · ${Build.SUPPORTED_ABIS.joinToString()}")
         appendLine("Статус: $status · Настройка: $strategy")
         AppState.problem.value.takeIf { it.isNotEmpty() }?.let { appendLine("Проблема: $it") }
+        // Сколько прошло через туннель: 0 — YouTube вообще не идёт через обход
+        runCatching { com.pilotdredd.dreddzapret.vpn.TunnelNative.TProxyGetStats() }.getOrNull()?.let {
+            if (it.size >= 4) appendLine("Трафик YouTube через обход: отправлено ${it[1] / 1024} КБ, получено ${it[3] / 1024} КБ")
+        }
         appendLine("Время: ${SimpleDateFormat("yyyy-MM-dd HH:mm:ss Z", Locale.US).format(Date())}")
         appendLine()
         AppLog.snapshot().forEach { appendLine(it) }

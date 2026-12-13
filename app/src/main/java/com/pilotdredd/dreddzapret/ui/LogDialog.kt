@@ -86,10 +86,15 @@ private fun SendLogDialog(s: UiState, onClose: () -> Unit) {
     val focus = remember { FocusRequester() }
     val report = { LogServer.report(s.strategy, s.status.name) }
     var url by remember { mutableStateOf<String?>(null) }
+    var qr by remember { mutableStateOf<ImageBitmap?>(null) }
     var started by remember { mutableStateOf(false) }
-    val qr = remember(url) { url?.let { qrBitmap(it) } }
+    // Фокус пульта — сразу на «Закрыть»: раньше он ставился только после запуска раздачи,
+    // и до этого пульт ничего в окне не трогал — выглядело как зависание
     LaunchedEffect(Unit) {
-        url = withContext(Dispatchers.IO) { LogServer.start(report) }
+        runCatching { focus.requestFocus() }
+        val u = withContext(Dispatchers.IO) { runCatching { LogServer.start(report) }.getOrNull() }
+        qr = u?.let { withContext(Dispatchers.Default) { qrBitmap(it) } }
+        url = u
         started = true
         runCatching { focus.requestFocus() }
     }
@@ -101,6 +106,8 @@ private fun SendLogDialog(s: UiState, onClose: () -> Unit) {
                 .background(Brush.verticalGradient(listOf(BgBottom, BgTop)))
                 .border(1.dp, SurfaceLine, RoundedCornerShape(24.dp))
                 .heightIn(max = 470.dp)
+                // Если на ТВ не влезает по высоте — листается, кнопки не обрезаются
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 28.dp, vertical = 18.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
@@ -114,14 +121,7 @@ private fun SendLogDialog(s: UiState, onClose: () -> Unit) {
                 },
                 color = Text2, fontSize = 13.sp, textAlign = TextAlign.Center
             )
-            if (qr != null) {
-                Spacer(Modifier.height(12.dp))
-                Box(Modifier.clip(RoundedCornerShape(16.dp)).background(Color.White).padding(10.dp)) {
-                    Image(qr, contentDescription = "QR: открыть лог на телефоне", modifier = Modifier.size(220.dp))
-                }
-                Spacer(Modifier.height(6.dp))
-                Text(url.orEmpty(), color = Text2, fontSize = 12.sp)
-            }
+            // Кнопки — сразу под текстом, над QR: на ТВ их точно видно, и до них дотягивается пульт
             Spacer(Modifier.height(12.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Pill("Закрыть", onClick = onClose, modifier = Modifier.focusRequester(focus))
@@ -133,6 +133,15 @@ private fun SendLogDialog(s: UiState, onClose: () -> Unit) {
                         ctx.startActivity(Intent.createChooser(send, "Отправить лог").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                     } catch (_: Exception) {}
                 })
+            }
+            val code = qr
+            if (code != null) {
+                Spacer(Modifier.height(12.dp))
+                Box(Modifier.clip(RoundedCornerShape(16.dp)).background(Color.White).padding(10.dp)) {
+                    Image(code, contentDescription = "QR: открыть лог на телефоне", modifier = Modifier.size(220.dp))
+                }
+                Spacer(Modifier.height(6.dp))
+                Text(url.orEmpty(), color = Text2, fontSize = 12.sp)
             }
         }
     }

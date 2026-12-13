@@ -82,11 +82,17 @@ class DzVpnService : VpnService() {
             route.dns.forEach { b.addDnsServer(it) }
             // IPv6 не выдаём: у большинства провайдеров его нет, и приложения
             // зря шли бы на IPv6-адреса Google. Без IPv6-адреса они используют IPv4.
+            // Только установленные: на части прошивок addAllowedApplication не ругается на отсутствующие,
+            // и раньше лог писал «приложений: 17», даже если YouTube на устройстве нет вовсе
+            val installed = targetApps().filter { pkg ->
+                try { packageManager.getPackageInfo(pkg, 0); true } catch (_: PackageManager.NameNotFoundException) { false }
+            }
+            AppLog.add(TAG, "приложения YouTube на устройстве: ${installed.joinToString().ifEmpty { "не нашёл ни одного" }}")
             var added = 0
-            for (pkg in targetApps()) {
+            for (pkg in installed) {
                 try { b.addAllowedApplication(pkg); added++ } catch (_: PackageManager.NameNotFoundException) {}
             }
-            if (added == 0) error("не найдено приложение YouTube")
+            if (added == 0) error("не найдено приложение YouTube. Какое приложение YouTube у тебя стоит? Напиши нам")
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) b.setMetered(false)
 
             val fd = b.establish() ?: error("Android не дал включить VPN")
@@ -96,6 +102,7 @@ class DzVpnService : VpnService() {
 
             AppLog.add(TAG, "включено, приложений: $added, DNS: ${route.dns.joinToString()}")
             AppState.status.value = Status.ON
+            watchTraffic(fd)
         } catch (e: Throwable) {
             AppLog.add(TAG, "ошибка: ${e.javaClass.simpleName} ${e.message}")
             stopAll()
@@ -180,6 +187,7 @@ class DzVpnService : VpnService() {
         if (!justTried) for ((i, s) in others.withIndex()) {
             if (commands.get() != commandNo) return@runBlocking null
             if (searches.get() != searchNo) break
+            if (!ByeDpi.supported(s)) continue
             AppState.message.value = "YouTube не ответил, пробую другой вариант: ${i + 1} из ${others.size}"
             if (!d.start(s, allowUdp = true, dnsFakeTtl = route.fakeTtl, onCrash = onCrash)) continue
             val r = Tester.checkPatient(PORT, ips, waits, wait)
@@ -193,11 +201,34 @@ class DzVpnService : VpnService() {
         if (!d.start(strategy, allowUdp = true, dnsFakeTtl = route.fakeTtl, onCrash = onCrash)) error("движок не запустился")
         if (searches.get() == searchNo && strategy != saved && result.usable) AppState.setStrategy(ctx, strategy)
         AppState.problem.value = when {
+            result.ipBlocked -> "Провайдер закрыл адреса YouTube целиком. Подожди 5–10 минут и нажми «Подобрать заново». Не помогло — пришли лог"
+            result.coreOk && result.videoOk > 0 && result.localOk == false ->
+                "Меню откроется, но видео может не идти: видеосервер провайдера закрыт. Пришли нам лог: «Лог» → «Отправить лог»"
             !result.usable -> "YouTube не отвечает ни с одним вариантом. Пришли нам лог: «Лог» → «Отправить лог»"
             else -> ""
         }
         if (result.usable && !result.imagesOk) AppState.message.value = "YouTube открывается, но превью могут не грузиться"
         route
+    }
+
+    /**
+     * Первые 10 минут после включения пишем в лог, сколько трафика прошло через туннель.
+     * По логу сразу видно: YouTube вообще идёт через обход (0 — значит нет) и не душат ли скорость.
+     */
+    private fun watchTraffic(fd: ParcelFileDescriptor) {
+        Thread({
+            var last = -1L
+            repeat(20) {
+                try { Thread.sleep(30_000) } catch (_: InterruptedException) { return@Thread }
+                if (tun !== fd) return@Thread
+                val st = try { TunnelNative.TProxyGetStats() } catch (_: Throwable) { null } ?: return@Thread
+                val total = st[1] + st[3]
+                if (total != last) {
+                    AppLog.add(TAG, "трафик YouTube через обход: отправлено ${st[1] / 1024} КБ, получено ${st[3] / 1024} КБ")
+                    last = total
+                }
+            }
+        }, "traffic-watch").apply { isDaemon = true }.start()
     }
 
     /** Снимает туннель и движок, не трогая статус и уведомление. */

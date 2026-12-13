@@ -69,11 +69,12 @@ class MainActivity : ComponentActivity() {
                 onUpdate = { startUpdate() },
             )
         }
-        lifecycleScope.launch { Updater.check(this@MainActivity) }
     }
 
     override fun onResume() {
         super.onResume()
+        // Каждый раз, когда приложение на экране: на ТВ его редко закрывают совсем, и onCreate не повторяется
+        lifecycleScope.launch { Updater.check(this@MainActivity) }
         // Вернулись из настроек «Установка неизвестных приложений» — продолжаем обновление
         if (pendingUpdate && Updater.canInstall(this)) {
             pendingUpdate = false
@@ -136,14 +137,8 @@ class MainActivity : ComponentActivity() {
             val ctx: Context = this@MainActivity
             Tester.reset()
             pickProgress.value = 0f
-            pickText.value = "Проверяю YouTube без обхода…"
-            val direct = Tester.check(null)
-            if (direct.allOk) {
-                pickText.value = "YouTube и так открывается без обхода. Если видео всё равно тормозит — включи обход."
-                AppState.setStrategy(ctx, Strategies.DEFAULT)
-                picking.value = false
-                return@launch
-            }
+            // Без обхода YouTube не проверяем: открытые запросы к YouTube у части провайдеров (Скайнет,
+            // Ростелеком) закрывают адреса Google на минуты, и весь подбор потом идёт по закрытым адресам
             val dpi = ByeDpi(ctx, 10810)
             var best: Pair<String, Tester.Result>? = null
             val all = Strategies.list
@@ -176,6 +171,7 @@ class MainActivity : ComponentActivity() {
             }
             val waits = AtomicInteger()
             for ((i, s) in all.withIndex()) {
+                if (!ByeDpi.supported(s)) { AppLog.add("pick", "${i + 1}/${all.size}: пропускаю, нужен -S :: $s"); continue }
                 pickText.value = "Пробую вариант ${i + 1} из ${all.size}…"
                 pickProgress.value = (i + 1f) / (all.size + 1f)
                 val started = withContext(Dispatchers.IO) { dpi.start(s) }
@@ -195,12 +191,16 @@ class MainActivity : ComponentActivity() {
             picking.value = false
             val b = best
             if (b == null || b.second.ok == 0) {
-                pickText.value = "Не нашёл рабочую стратегию. Проверь интернет и попробуй ещё раз."
+                pickText.value = if (b?.second?.ipBlocked == true)
+                    "Провайдер закрыл адреса YouTube целиком. Подожди 5–10 минут и нажми «Подобрать заново». Не помогло — пришли лог"
+                else "Не нашёл рабочую стратегию. Пришли нам лог: «Лог» → «Отправить лог»"
                 return@launch
             }
             AppState.setStrategy(ctx, b.first)
             AppState.allTried = !b.second.usable
             pickText.value = if (b.second.allOk) "Готово: нашёл рабочую настройку ✅"
+                else if (b.second.ipBlocked) "Провайдер закрыл адреса YouTube целиком. Подожди 5–10 минут и попробуй ещё раз"
+                else if (b.second.coreOk && b.second.videoOk > 0 && b.second.localOk == false) "Меню откроется, но видеосервер провайдера закрыт — видео может не идти. Пришли нам лог: «Лог» → «Отправить лог»"
                 else if (!b.second.coreOk) "YouTube пока не открывается (${b.second.ok} из ${b.second.total}). Пришли нам лог: «Лог» → «Отправить лог»"
                 else if (b.second.videoOk == 0) "Видео пока не проходит (${b.second.ok} из ${b.second.total}). Пришли нам лог: «Лог» → «Отправить лог»"
                 else if (!b.second.imagesOk) "Нашёл настройку, но превью могут не грузиться"

@@ -8,6 +8,16 @@ import java.net.Socket
 
 /** Запускает byedpi (ciadpi) отдельным процессом как локальный SOCKS5-прокси. */
 class ByeDpi(private val ctx: Context, val port: Int) {
+    companion object {
+        const val TAG = "byedpi"
+
+        /** На этом устройстве нет TCP_MD5SIG: варианты с -S заведомо не работают. */
+        @Volatile var noMd5 = false
+
+        /** Вариант можно пробовать на этом устройстве. */
+        fun supported(strategy: String) = !(noMd5 && strategy.split(Regex("""\s+""")).contains("-S"))
+    }
+
     @Volatile private var process: Process? = null
 
     val isRunning: Boolean get() = process?.isAlive == true
@@ -37,12 +47,21 @@ class ByeDpi(private val ctx: Context, val port: Int) {
         Thread({
             try {
                 var notsent = false
+                var md5 = false
                 p.inputStream.bufferedReader().forEachLine {
                     // Старые ядра (Android 8–9) не отдают это поле: byedpi пишет строку на каждое соединение,
                     // работе не мешает, а лог забивает
                     if (it.contains("tcpi_notsent_bytes not provided")) {
                         if (notsent) return@forEachLine
                         notsent = true
+                    }
+                    // Ядро без MD5-подписи TCP: варианты с -S тут рвут каждое соединение. Запоминаем и
+                    // больше их не пробуем; строки на каждое соединение не пишем
+                    if (it.contains("TCP_MD5SIG") || (md5 && it.contains("Protocol not available"))) {
+                        if (!noMd5) AppLog.add(TAG, "ядро не поддерживает MD5-подпись (-S): такие варианты пропускаю")
+                        noMd5 = true
+                        md5 = true
+                        return@forEachLine
                     }
                     AppLog.add(TAG, it)
                 }
@@ -77,5 +96,4 @@ class ByeDpi(private val ctx: Context, val port: Int) {
         try { p.waitFor() } catch (_: Exception) {}
     }
 
-    companion object { const val TAG = "byedpi" }
 }
