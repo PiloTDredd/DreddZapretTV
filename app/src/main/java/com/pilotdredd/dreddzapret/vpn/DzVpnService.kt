@@ -21,6 +21,7 @@ import com.pilotdredd.dreddzapret.engine.ByeDpi
 import com.pilotdredd.dreddzapret.engine.Route
 import com.pilotdredd.dreddzapret.engine.Strategies
 import com.pilotdredd.dreddzapret.engine.Tester
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
@@ -130,7 +131,7 @@ class DzVpnService : VpnService() {
         AppState.allTried = false
         val saved = AppState.strategy(ctx)
         val route = Route.find(ctx, d, saved, onCrash)
-            ?: error("DNS не отвечает или подменяется. Проверь интернет и пришли нам фото «Лога»")
+            ?: error("DNS не отвечает или подменяется. Проверь интернет и пришли нам лог: «Лог» → «Отправить лог»")
         if (commands.get() != commandNo) return@runBlocking null
 
         fun good(r: Tester.Result) = r.usable && r.imagesOk
@@ -140,11 +141,33 @@ class DzVpnService : VpnService() {
             AppState.problem.value = "Google не отвечает — проверь интернет"
             return@runBlocking route
         }
-        var first = Tester.check(PORT, ips)
+        val waits = AtomicInteger()
+        // Пауза, пока провайдер держит адреса Google закрытыми. false — нас уже отменили
+        val wait: suspend (Int) -> Boolean = { sec ->
+            var left = sec
+            while (left > 0 && commands.get() == commandNo && searches.get() == searchNo) {
+                AppState.message.value = "Провайдер временно закрыл адреса YouTube, жду $left с…"
+                delay(1000)
+                left--
+            }
+            AppState.message.value = ""
+            commands.get() == commandNo && searches.get() == searchNo
+        }
+        var first = Tester.checkPatient(PORT, ips, waits, wait)
         if (commands.get() != commandNo) return@runBlocking null
         if (!good(first)) { // случайный сбой бывает — перепроверяем на свежих адресах
             ips = Tester.resolve(PORT, route)
-            first = Tester.check(PORT, ips)
+            first = Tester.checkPatient(PORT, ips, waits, wait)
+        }
+        if (first.ok == 0 && !first.ipBlocked) {
+            // Ничего не открылось: сначала убедимся, что сам движок пропускает трафик (без хитростей)
+            if (d.start("", allowUdp = true, dnsFakeTtl = route.fakeTtl, onCrash = onCrash)
+                && Tester.engineCheck(PORT) == Tester.Engine.BROKEN
+            ) {
+                AppState.problem.value = "Движок не работает на этом устройстве. Выключи обход и пришли нам лог: «Лог» → «Отправить лог»"
+                return@runBlocking route
+            }
+            if (!d.start(saved, allowUdp = true, dnsFakeTtl = route.fakeTtl, onCrash = onCrash)) error("движок не запустился")
         }
         if (good(first)) {
             AppLog.add(TAG, "YouTube отвечает")
@@ -159,7 +182,7 @@ class DzVpnService : VpnService() {
             if (searches.get() != searchNo) break
             AppState.message.value = "YouTube не ответил, пробую другой вариант: ${i + 1} из ${others.size}"
             if (!d.start(s, allowUdp = true, dnsFakeTtl = route.fakeTtl, onCrash = onCrash)) continue
-            val r = Tester.check(PORT, ips)
+            val r = Tester.checkPatient(PORT, ips, waits, wait)
             AppLog.add(TAG, "вариант ${i + 1}/${others.size}: ${r.ok}/${r.total}, видео ${r.videoOk} :: $s")
             if (r.score > best.second.score) best = s to r
             if (good(r)) break
@@ -170,7 +193,7 @@ class DzVpnService : VpnService() {
         if (!d.start(strategy, allowUdp = true, dnsFakeTtl = route.fakeTtl, onCrash = onCrash)) error("движок не запустился")
         if (searches.get() == searchNo && strategy != saved && result.usable) AppState.setStrategy(ctx, strategy)
         AppState.problem.value = when {
-            !result.usable -> "YouTube не отвечает ни с одним вариантом. Открой «Лог» и пришли нам фото"
+            !result.usable -> "YouTube не отвечает ни с одним вариантом. Пришли нам лог: «Лог» → «Отправить лог»"
             else -> ""
         }
         if (result.usable && !result.imagesOk) AppState.message.value = "YouTube открывается, но превью могут не грузиться"

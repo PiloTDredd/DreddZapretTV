@@ -20,9 +20,11 @@ import com.pilotdredd.dreddzapret.engine.Strategies
 import com.pilotdredd.dreddzapret.engine.Tester
 import com.pilotdredd.dreddzapret.vpn.DzVpnService
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicInteger
 
 class MainActivity : ComponentActivity() {
     private val picking = MutableStateFlow(false)
@@ -152,7 +154,7 @@ class MainActivity : ComponentActivity() {
             }
             if (route == null) {
                 withContext(Dispatchers.IO) { dpi.stop() }
-                pickText.value = "DNS не отвечает или подменяется. Проверь интернет и пришли нам фото «Лога»"
+                pickText.value = "DNS не отвечает или подменяется. Проверь интернет и пришли нам лог: «Лог» → «Отправить лог»"
                 picking.value = false
                 return@launch
             }
@@ -163,12 +165,28 @@ class MainActivity : ComponentActivity() {
                 picking.value = false
                 return@launch
             }
+            // Сначала — пропускает ли движок трафик вообще (без хитростей). Если нет, перебор бессмысленен
+            pickText.value = "Проверяю движок…"
+            val engine = if (withContext(Dispatchers.IO) { dpi.start("") }) Tester.engineCheck(10810) else Tester.Engine.BROKEN
+            if (engine == Tester.Engine.BROKEN) {
+                withContext(Dispatchers.IO) { dpi.stop() }
+                pickText.value = "Движок не работает на этом устройстве. Пришли нам лог: «Лог» → «Отправить лог»"
+                picking.value = false
+                return@launch
+            }
+            val waits = AtomicInteger()
             for ((i, s) in all.withIndex()) {
                 pickText.value = "Пробую вариант ${i + 1} из ${all.size}…"
                 pickProgress.value = (i + 1f) / (all.size + 1f)
                 val started = withContext(Dispatchers.IO) { dpi.start(s) }
                 if (!started) { AppLog.add("pick", "${i + 1}/${all.size}: движок не запустился"); continue }
-                val r = Tester.check(10810, ips)
+                val r = Tester.checkPatient(10810, ips, waits) { sec ->
+                    for (left in sec downTo 1) {
+                        pickText.value = "Провайдер временно закрыл адреса YouTube, жду $left с… (вариант ${i + 1} из ${all.size})"
+                        delay(1000)
+                    }
+                    true
+                }
                 withContext(Dispatchers.IO) { dpi.stop() }
                 AppLog.add("pick", "${i + 1}/${all.size}: ${r.ok}/${r.total}, видео ${r.videoOk} :: $s")
                 if (best == null || r.score > best.second.score) best = s to r
@@ -183,8 +201,8 @@ class MainActivity : ComponentActivity() {
             AppState.setStrategy(ctx, b.first)
             AppState.allTried = !b.second.usable
             pickText.value = if (b.second.allOk) "Готово: нашёл рабочую настройку ✅"
-                else if (!b.second.coreOk) "YouTube пока не открывается (${b.second.ok} из ${b.second.total}). Открой «Лог» и пришли нам фото"
-                else if (b.second.videoOk == 0) "Видео пока не проходит (${b.second.ok} из ${b.second.total}). Открой «Лог» и пришли нам фото"
+                else if (!b.second.coreOk) "YouTube пока не открывается (${b.second.ok} из ${b.second.total}). Пришли нам лог: «Лог» → «Отправить лог»"
+                else if (b.second.videoOk == 0) "Видео пока не проходит (${b.second.ok} из ${b.second.total}). Пришли нам лог: «Лог» → «Отправить лог»"
                 else if (!b.second.imagesOk) "Нашёл настройку, но превью могут не грузиться"
                 else "Лучшее, что нашёл: ${b.second.ok} из ${b.second.total} проверок"
             if (AppState.status.value == Status.ON || AppState.status.value == Status.STARTING) {

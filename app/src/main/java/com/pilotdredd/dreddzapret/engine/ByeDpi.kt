@@ -25,7 +25,10 @@ class ByeDpi(private val ctx: Context, val port: Int) {
         if (allowUdp) {
             cmd += listOf("-Ku", "-V53")
             if (dnsFakeTtl != null) cmd += listOf("-a1", "-t$dnsFakeTtl")
-            cmd += "-An"
+            // Стратегия — только для TCP (TLS и HTTP). UDP, кроме DNS, не попадает ни в одну группу,
+            // и byedpi его сбрасывает: так отсекаем QUIC (UDP 443). Провайдеры душат QUIC к YouTube,
+            // а приложение ждёт его вместо того, чтобы сразу пойти по TCP, где работает обход.
+            cmd += listOf("-An", "-Kt,h")
         }
         cmd += strategy.trim().split(Regex("""\s+""")).filter { it.isNotEmpty() }
         AppLog.add(TAG, "start: ${cmd.drop(1).joinToString(" ")}")
@@ -33,7 +36,16 @@ class ByeDpi(private val ctx: Context, val port: Int) {
         process = p
         Thread({
             try {
-                p.inputStream.bufferedReader().forEachLine { AppLog.add(TAG, it) }
+                var notsent = false
+                p.inputStream.bufferedReader().forEachLine {
+                    // Старые ядра (Android 8–9) не отдают это поле: byedpi пишет строку на каждое соединение,
+                    // работе не мешает, а лог забивает
+                    if (it.contains("tcpi_notsent_bytes not provided")) {
+                        if (notsent) return@forEachLine
+                        notsent = true
+                    }
+                    AppLog.add(TAG, it)
+                }
             } catch (_: Exception) {}
             val code = try { p.waitFor() } catch (_: InterruptedException) { -1 }
             // stop() обнуляет process до завершения, значит здесь движок упал сам

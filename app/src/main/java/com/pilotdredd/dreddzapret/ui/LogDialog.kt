@@ -1,6 +1,25 @@
 package com.pilotdredd.dreddzapret.ui
 
+import android.content.Intent
+import android.graphics.Bitmap
 import android.os.Build
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextAlign
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.EncodeHintType
+import com.google.zxing.qrcode.QRCodeWriter
+import com.pilotdredd.dreddzapret.report.LogServer
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -26,6 +45,7 @@ internal fun LogDialog(s: UiState, onClose: () -> Unit) {
     val scroll = rememberScrollState()
     val scope = rememberCoroutineScope()
     val lines = remember { AppLog.snapshot() }
+    var showSend by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
     // Сразу показываем конец: там итог
     LaunchedEffect(scroll.maxValue) { scroll.scrollTo(scroll.maxValue) }
@@ -47,9 +67,80 @@ internal fun LogDialog(s: UiState, onClose: () -> Unit) {
             Spacer(Modifier.height(10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Pill("Закрыть", onClick = onClose, modifier = Modifier.focusRequester(focus))
+                Pill("📤 Отправить лог", accent = true, onClick = { showSend = true })
                 Pill("▲ Выше", onClick = { scope.launch { scroll.animateScrollTo(scroll.value - scroll.viewportSize * 3 / 4) } })
                 Pill("▼ Ниже", onClick = { scope.launch { scroll.animateScrollTo(scroll.value + scroll.viewportSize * 3 / 4) } })
             }
         }
     }
+    if (showSend) SendLogDialog(s, onClose = { showSend = false })
 }
+
+/**
+ * «Отправить лог»: на ТВ — QR с адресом, телефон в той же Wi-Fi открывает лог и копирует/скачивает его.
+ * На телефоне — ещё и обычное «Поделиться».
+ */
+@Composable
+private fun SendLogDialog(s: UiState, onClose: () -> Unit) {
+    val ctx = LocalContext.current
+    val focus = remember { FocusRequester() }
+    val report = { LogServer.report(s.strategy, s.status.name) }
+    var url by remember { mutableStateOf<String?>(null) }
+    var started by remember { mutableStateOf(false) }
+    val qr = remember(url) { url?.let { qrBitmap(it) } }
+    LaunchedEffect(Unit) {
+        url = withContext(Dispatchers.IO) { LogServer.start(report) }
+        started = true
+        runCatching { focus.requestFocus() }
+    }
+    DisposableEffect(Unit) { onDispose { LogServer.stop() } }
+    Dialog(onDismissRequest = onClose) {
+        Column(
+            Modifier
+                .clip(RoundedCornerShape(24.dp))
+                .background(Brush.verticalGradient(listOf(BgBottom, BgTop)))
+                .border(1.dp, SurfaceLine, RoundedCornerShape(24.dp))
+                .heightIn(max = 470.dp)
+                .padding(horizontal = 28.dp, vertical = 18.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text("Отправить лог", color = Text1, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(6.dp))
+            Text(
+                when {
+                    url != null -> "Телефон должен быть в той же Wi-Fi. Наведи камеру на код —\nоткроется лог: «Скопировать» или «Скачать файлом»."
+                    started -> "Не нашёл домашнюю сеть. Нажми «Поделиться» или сфотографируй лог."
+                    else -> "Готовлю…"
+                },
+                color = Text2, fontSize = 13.sp, textAlign = TextAlign.Center
+            )
+            if (qr != null) {
+                Spacer(Modifier.height(12.dp))
+                Box(Modifier.clip(RoundedCornerShape(16.dp)).background(Color.White).padding(10.dp)) {
+                    Image(qr, contentDescription = "QR: открыть лог на телефоне", modifier = Modifier.size(220.dp))
+                }
+                Spacer(Modifier.height(6.dp))
+                Text(url.orEmpty(), color = Text2, fontSize = 12.sp)
+            }
+            Spacer(Modifier.height(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Pill("Закрыть", onClick = onClose, modifier = Modifier.focusRequester(focus))
+                Pill("Поделиться", onClick = {
+                    val send = Intent(Intent.ACTION_SEND).setType("text/plain")
+                        .putExtra(Intent.EXTRA_SUBJECT, "Лог DreddZapret TV ${s.version}")
+                        .putExtra(Intent.EXTRA_TEXT, report())
+                    try {
+                        ctx.startActivity(Intent.createChooser(send, "Отправить лог").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    } catch (_: Exception) {}
+                })
+            }
+        }
+    }
+}
+
+private fun qrBitmap(text: String): ImageBitmap? = try {
+    val size = 440
+    val m = QRCodeWriter().encode(text, BarcodeFormat.QR_CODE, size, size, mapOf(EncodeHintType.MARGIN to 1))
+    val px = IntArray(size * size) { i -> if (m[i % size, i / size]) 0xFF000000.toInt() else 0xFFFFFFFF.toInt() }
+    Bitmap.createBitmap(px, size, size, Bitmap.Config.ARGB_8888).asImageBitmap()
+} catch (_: Exception) { null }

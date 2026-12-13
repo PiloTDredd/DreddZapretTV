@@ -46,7 +46,7 @@ import com.pilotdredd.dreddzapret.update.Updater
 
 // Палитра в стиле роликов PILOTDREDD: тёмно-синий, синее и оранжевое свечение
 internal val BgTop = Color(0xFF060B1C)
-private val BgBottom = Color(0xFF0D1A3A)
+internal val BgBottom = Color(0xFF0D1A3A)
 private val GlowBlue = Color(0xFF2F6BFF)
 private val Orange = Color(0xFFFF8A1F)
 private val OrangeLight = Color(0xFFFFB547)
@@ -54,7 +54,7 @@ private val Green = Color(0xFF4ADE80)
 internal val Text1 = Color(0xFFF4F6FB)
 internal val Text2 = Color(0xFF9AA4BF)
 private val Surface = Color(0xFF16244A)
-private val SurfaceLine = Color(0xFF2A3B6B)
+internal val SurfaceLine = Color(0xFF2A3B6B)
 
 data class UiState(
     val status: Status,

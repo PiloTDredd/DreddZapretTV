@@ -11,6 +11,8 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.Socket
+import java.net.SocketException
+import java.util.concurrent.atomic.AtomicInteger
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
 
@@ -30,15 +32,25 @@ object Tester {
     private const val TIMEOUT = 4000
     /** Без них приложение YouTube пишет «нет сети», даже если видеосерверы живы. */
     private val CORE = listOf("www.youtube.com", "youtubei.googleapis.com")
-    private const val IMAGES = "i.ytimg.com"
+    /** Превью видео (i.ytimg.com) и аватарки каналов (yt3.ggpht.com). */
+    private val IMAGES = listOf("i.ytimg.com", "yt3.ggpht.com")
     /** Интерфейс YouTube: сайт, API приложений (в т.ч. ТВ), превью. */
     val UI_HOSTS = CORE + IMAGES
 
-    data class Result(val ok: Int, val total: Int, val failed: List<String>, val videoOk: Int) {
+    /**
+     * attempts/connFails — сколько было попыток и сколько из них не дошли даже до TCP-соединения.
+     * Так бывает, когда провайдер после срабатывания фильтра на время закрывает адреса Google целиком.
+     */
+    data class Result(
+        val ok: Int, val total: Int, val failed: List<String>, val videoOk: Int,
+        val attempts: Int = 0, val connFails: Int = 0,
+    ) {
         val allOk get() = ok == total
         /** Сайт и API открываются. */
         val coreOk get() = CORE.none { it in failed }
-        val imagesOk get() = IMAGES !in failed
+        val imagesOk get() = IMAGES.none { it in failed }
+        /** Провайдер временно закрыл адреса: вариант не виноват, проверку надо повторить позже. */
+        val ipBlocked get() = ok == 0 && attempts > 0 && connFails * 2 >= attempts
         /** YouTube можно пользоваться: открывается и играет хоть с одного видеосервера. */
         val usable get() = coreOk && videoOk > 0
         /** Сначала — чтобы YouTube работал, потом превью, потом число видеосерверов, потом остальное. */
@@ -68,7 +80,10 @@ object Tester {
     }
 
     /** Один HTTPS-запрос к конкретному IP с нужным SNI; возвращает начало ответа или null. */
-    fun request(host: String, ip: InetAddress, proxy: Proxy, path: String = "/", method: String = "HEAD"): String? {
+    fun request(
+        host: String, ip: InetAddress, proxy: Proxy, path: String = "/", method: String = "HEAD",
+        onConnFail: (() -> Unit)? = null,
+    ): String? {
         var raw: Socket? = null
         return try {
             raw = Socket(proxy)
@@ -94,6 +109,8 @@ object Tester {
                 sb.toString().takeIf { it.startsWith("HTTP/") }
             }
         } catch (e: Exception) {
+            // byedpi отвечает «SOCKS: Host unreachable», когда сам не смог соединиться с адресом
+            if (e is SocketException && e.message.orEmpty().startsWith("SOCKS")) onConnFail?.invoke()
             AppLog.add("tester", "$host@${ip.hostAddress}: ${e.javaClass.simpleName} ${e.message}")
             null
         } finally {
@@ -114,10 +131,13 @@ object Tester {
         alive
     }
 
-    private suspend fun checkHost(host: String, ips: List<InetAddress>, proxy: Proxy): Boolean = coroutineScope {
+    private suspend fun checkHost(
+        host: String, ips: List<InetAddress>, proxy: Proxy, attempts: AtomicInteger, connFails: AtomicInteger,
+    ): Boolean = coroutineScope {
         fun one(ip: InetAddress): Boolean {
             val t0 = System.currentTimeMillis()
-            val r = request(host, ip, proxy) ?: return false
+            attempts.incrementAndGet()
+            val r = request(host, ip, proxy, onConnFail = { connFails.incrementAndGet() }) ?: return false
             AppLog.add("tester", "$host@${ip.hostAddress}: OK ${r.substringBefore("\r\n")} ${System.currentTimeMillis() - t0}ms")
             return true
         }
@@ -153,10 +173,12 @@ object Tester {
             ?: Proxy.NO_PROXY
         val alive = aliveIps(ui.orEmpty())
         val hosts = UI_HOSTS + videoHosts
+        val attempts = AtomicInteger()
+        val connFails = AtomicInteger()
         val res = hosts.map { h ->
             async {
                 val ips = if (h in videoHosts) alive else ui?.get(h) ?: resolveAll(h).take(3)
-                h to checkHost(h, ips, proxy)
+                h to checkHost(h, ips, proxy, attempts, connFails)
             }
         }.awaitAll()
         val failed = res.filter { !it.second }.map { it.first }
@@ -164,6 +186,55 @@ object Tester {
         val ok = res.count { it.second }
         AppLog.add("tester", "result $ok/${hosts.size} video=$videoOk/${videoHosts.size} via ${socksPort ?: "direct"}")
         if (failed.isNotEmpty()) AppLog.add("tester", "не прошли: ${failed.joinToString()}")
-        Result(ok, hosts.size, failed, videoOk)
+        val r = Result(ok, hosts.size, failed, videoOk, attempts.get(), connFails.get())
+        if (r.ipBlocked) AppLog.add("tester", "соединения не устанавливаются (${r.connFails} из ${r.attempts}): провайдер временно закрыл адреса")
+        r
+    }
+
+    /**
+     * Проверка с терпением: если провайдер на время закрыл адреса Google (так делает ТСПУ после
+     * срабатывания фильтра), ждём и проверяем ещё раз. Иначе все следующие варианты тоже
+     * «не работают», хотя дело не в них.
+     * wait(секунды) — показать человеку, что ждём; вернуть false, если ждать уже не нужно (отмена).
+     */
+    suspend fun checkPatient(
+        socksPort: Int, ui: Map<String, List<InetAddress>>, waits: AtomicInteger,
+        wait: suspend (Int) -> Boolean,
+    ): Result {
+        var r = check(socksPort, ui)
+        while (r.ipBlocked && waits.get() < MAX_WAITS) {
+            waits.incrementAndGet()
+            AppLog.add("tester", "жду ${BLOCK_WAIT_S} с и проверяю этот вариант ещё раз")
+            if (!wait(BLOCK_WAIT_S)) return r
+            r = check(socksPort, ui)
+        }
+        return r
+    }
+
+    private const val BLOCK_WAIT_S = 30
+    /** Больше пауз за один подбор не делаем: иначе он растянется на полчаса. */
+    const val MAX_WAITS = 3
+
+    enum class Engine { OK, BROKEN, NO_NET }
+
+    /**
+     * Пропускает ли движок трафик вообще: запрос к незаблокированному www.google.com через него.
+     * Не прошло, а напрямую тот же адрес отвечает — сломан движок на этом устройстве, а не стратегия.
+     */
+    suspend fun engineCheck(socksPort: Int): Engine = withContext(Dispatchers.IO) {
+        val ips = aliveIps(emptyMap()).take(2)
+        if (ips.isEmpty()) return@withContext Engine.NO_NET
+        val proxy = Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", socksPort))
+        if (ips.any { request("www.google.com", it, proxy) != null }) {
+            AppLog.add("tester", "движок исправен: www.google.com через него открывается")
+            return@withContext Engine.OK
+        }
+        if (ips.any { alive(it) }) {
+            AppLog.add("tester", "движок НЕ пропускает трафик: напрямую www.google.com открывается, через движок нет")
+            Engine.BROKEN
+        } else {
+            AppLog.add("tester", "www.google.com не отвечает ни напрямую, ни через движок")
+            Engine.NO_NET
+        }
     }
 }

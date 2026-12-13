@@ -12,6 +12,15 @@ object Strategies {
         "-o2 -d6+s -q5+hm -a1",
         "-d1 -s1+s -d3+s -s6+s -d9+s -s12+s -d15+s -s20+s -d25+s -s30+s -d35+s",
         "-r5+s -s25+s -a1 -At,r,s,c -s50 -r5+s -s50+s -a1",
+        // Под ТСПУ Билайна и Ростелекома (декабрь 2026): там не помог ни один вариант ниже.
+        // Фейковый ClientHello с чужим именем, MD5-подпись, разрыв TLS-записи, сброс SACK.
+        // Не проверены у нас — ждём отзывов
+        "-s1 -q1 -Y -At,r,s -f-1 -r1+s -At -d1 -s1+s -s5+s -s10+s -s15+s -s20+s -s30+s",
+        "-f-1 -Qr -n vk.com -s1+s -d3+s -a1 -At,r,s -f-1 -S -Qr -n vk.com -r1+s -a1",
+        "-o1 -d1 -r1+s -f-1 -S -Qr -n www.google.com -a1",
+        "-q1+s -r1+s -f-1 -t4 -Qr -n vk.com -s5+s -a1",
+        "-d1+s -f-1 -t6 -Qr,o -n ya.ru -r1+s -Y -a1",
+        "-s1+s -f-1 -t8 -Qr -n mail.ru -d3+s -a1 -At,r,s -o1 -f-1 -t5 -Qr -n vk.com -r1+s",
         // Из отчётов пользователей и открытого списка ByeByeDPI (Билайн, Ростелеком и другие)
         "-o1 -a1 -r-5+se", // стандартная в ByeByeDPI
         "-o1 -s1+s -s3+s -s6+s -s9+s -s12+s -s15+s -s20+s -s30+s -a1",
