@@ -88,6 +88,7 @@ class DzVpnService : VpnService() {
                 try { packageManager.getPackageInfo(pkg, 0); true } catch (_: PackageManager.NameNotFoundException) { false }
             }
             AppLog.add(TAG, "приложения YouTube на устройстве: ${installed.joinToString().ifEmpty { "не нашёл ни одного" }}")
+            logNetwork()
             var added = 0
             for (pkg in installed) {
                 try { b.addAllowedApplication(pkg); added++ } catch (_: PackageManager.NameNotFoundException) {}
@@ -209,6 +210,38 @@ class DzVpnService : VpnService() {
         }
         if (result.usable && !result.imagesOk) AppState.message.value = "YouTube открывается, но превью могут не грузиться"
         route
+    }
+
+    /**
+     * Сеть, в которой работает обход: есть ли IPv6 и включён ли «Частный DNS». Наша проверка ходит
+     * своим DNS, а приложение YouTube — системным: если частный DNS (DoT) провайдер режет, проверка
+     * пройдёт, а YouTube напишет «нет сети». По этой строке в логе такие случаи сразу видно.
+     */
+    private fun logNetwork() {
+        try {
+            val cm = getSystemService(android.net.ConnectivityManager::class.java)
+            val lp = cm.getLinkProperties(cm.activeNetwork)
+            val v6 = lp?.linkAddresses.orEmpty().any {
+                val a = it.address
+                a is java.net.Inet6Address && !a.isLinkLocalAddress && !a.isSiteLocalAddress && !a.isLoopbackAddress
+            }
+            val mode = runCatching {
+                android.provider.Settings.Global.getString(contentResolver, "private_dns_mode")
+            }.getOrNull()
+            val dot = if (Build.VERSION.SDK_INT >= 28) {
+                when {
+                    lp?.privateDnsServerName != null -> "строгий: ${lp.privateDnsServerName}"
+                    lp?.isPrivateDnsActive == true -> "авто, работает"
+                    else -> "не используется" + (mode?.let { " ($it)" } ?: "")
+                }
+            } else "нет в этой версии Android"
+            AppLog.add(TAG, "сеть: ${lp?.interfaceName ?: "?"}, IPv6: ${if (v6) "есть" else "нет"}, частный DNS: $dot, Android ${Build.VERSION.RELEASE}")
+            if (lp?.privateDnsServerName != null) {
+                AppLog.add(TAG, "включён строгий «Частный DNS» — если YouTube пишет «нет сети», выключи его в настройках сети")
+            }
+        } catch (e: Exception) {
+            AppLog.add(TAG, "сеть: не смог прочитать (${e.javaClass.simpleName})")
+        }
     }
 
     /**
