@@ -62,6 +62,26 @@ object Tester {
     /** Имена видеосерверов: фильтру важно только имя *.googlevideo.com. */
     private const val REDIRECTOR = "redirector.googlevideo.com"
 
+    // Google возвращает человекочитаемое имя GGC в report_mapping, а в DNS использует
+    // зашифрованное имя sn-... Это обратная таблица из формата имён Googlevideo:
+    // 0123456789abcdefghijklmnopqrstuvwxyz -> uzpkfa50vqlgb61wrmhc72xsnid83ytoje94.
+    private const val CLUSTER_PLAIN = "0123456789abcdefghijklmnopqrstuvwxyz"
+    private const val CLUSTER_CIPHER = "uzpkfa50vqlgb61wrmhc72xsnid83ytoje94"
+
+    private fun encryptedCluster(name: String): String? {
+        if (name.isEmpty() || name.any { it != '-' && !it.isLetterOrDigit() }) return null
+        return buildString(name.length) {
+            for (c in name.lowercase()) {
+                if (c == '-') append(c)
+                else {
+                    val i = CLUSTER_CIPHER.indexOf(c)
+                    if (i < 0) return null
+                    append(CLUSTER_PLAIN[i])
+                }
+            }
+        }
+    }
+
     private val videoHosts = listOf(
         "rr1---sn-4g5e6nsz.googlevideo.com",
         "rr2---sn-n8v7kn7k.googlevideo.com",
@@ -96,16 +116,15 @@ object Tester {
         for (ip in ips) {
             val r = request(REDIRECTOR, ip, proxy, "/report_mapping?di=no", "GET") ?: continue
             val body = r.substringAfter("\r\n\r\n", r)
-            val sn = Regex("""=>\s*(sn-[a-z0-9-]+)""").find(body)?.groupValues?.get(1)
-                ?: Regex("""\b(sn-[a-z0-9]+(?:-[a-z0-9]+)*)""").find(body)?.groupValues?.get(1)
+            val mapping = body.lineSequence().firstOrNull { "=>" in it }
+                ?.substringAfter("=>")?.trim()?.substringBefore(' ')?.substringBefore('\t')
+            val directSn = Regex("""\bsn-[a-z0-9]+(?:-[a-z0-9]+)*\b""")
+                .find(body)?.value
+            val sn = directSn ?: mapping?.let(::encryptedCluster)?.let { "sn-$it" }
             if (sn == null) {
-                // Google отвечает кодом узла («1.2.3.4 => xxxx-xx (подсеть)»), а не именем sn-…: проверить
-                // такой узел пока не можем, но пишем в лог — по нему видно, с какого кэша идёт видео
-                // Только имя узла: в строке ещё IP и подсеть человека, а лог выкладывают публично
-                val node = body.lineSequence().firstOrNull { "=>" in it }
-                    ?.substringAfter("=>")?.trim()?.substringBefore(" ")
-                AppLog.add("tester", "узел видео у Google: ${node ?: "не понял ответ"}")
-                nodeTries = MAX_NODE_TRIES
+                // Непонятный ответ не закрепляем навсегда: следующая проверка стратегии
+                // может получить нормальный ответ от redirector.
+                AppLog.add("tester", "узел видео у Google: ${mapping ?: "не понял ответ"}; не смог собрать адрес кэша")
                 return
             }
             val host = "rr1---$sn.googlevideo.com"
@@ -221,12 +240,14 @@ object Tester {
         val proxy = socksPort?.let { Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", it)) }
             ?: Proxy.NO_PROXY
         val alive = aliveIps(ui.orEmpty())
+        // Сначала дожидаемся ответа Google и узнаём реальный кэш провайдера. Иначе снимок
+        // node оставался null, пока фоновый discovery шёл параллельно, и тест принимал
+        // любой доступный фронтенд googlevideo за работающий видеосервер пользователя.
+        if (localNode == null && socksPort != null) discoverNode(proxy)
         val node = localNode
         val hosts = UI_HOSTS + videoHosts + listOfNotNull(node?.first)
         val attempts = AtomicInteger()
         val connFails = AtomicInteger()
-        // Свой видеосервер ещё не знаем — спрашиваем у Google параллельно с проверкой (только через обход)
-        val discovery = if (node == null && socksPort != null) async { discoverNode(proxy) } else null
         val res = hosts.map { h ->
             async {
                 val ips = when {
@@ -237,7 +258,6 @@ object Tester {
                 h to checkHost(h, ips, proxy, attempts, connFails)
             }
         }.awaitAll()
-        discovery?.await()
         val failed = res.filter { !it.second }.map { it.first }
         val videoOk = res.count { it.second && it.first in videoHosts }
         val ok = res.count { it.second }
