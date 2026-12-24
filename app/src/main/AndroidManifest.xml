@@ -34,6 +34,16 @@
         <package android:name="app.revanced.android.youtube" />
         <package android:name="app.rvx.android.youtube" />
         <package android:name="com.android.chrome" />
+        <!-- Названия пакетов альтернативных YouTube-клиентов меняются; launcher-список
+             позволяет найти только запускаемые ТВ-приложения и отобрать YouTube по имени. -->
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
     </queries>
 
     <application

@@ -228,15 +228,18 @@ class DzVpnService : VpnService() {
             val mode = runCatching {
                 android.provider.Settings.Global.getString(contentResolver, "private_dns_mode")
             }.getOrNull()
-            val dot = if (Build.VERSION.SDK_INT >= 28) {
-                when {
-                    lp?.privateDnsServerName != null -> "строгий: ${lp.privateDnsServerName}"
-                    lp?.isPrivateDnsActive == true -> "авто, работает"
-                    else -> "не используется" + (mode?.let { " ($it)" } ?: "")
-                }
-            } else "нет в этой версии Android"
+            val dot = when {
+                // getPrivateDnsServerName() появился в API 29; isPrivateDnsActive() — в API 28.
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && lp?.privateDnsServerName != null ->
+                    "строгий: ${lp.privateDnsServerName}"
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && lp?.isPrivateDnsActive == true ->
+                    "авто, работает"
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.P ->
+                    "не используется" + (mode?.let { " ($it)" } ?: "")
+                else -> "нет в этой версии Android"
+            }
             AppLog.add(TAG, "сеть: ${lp?.interfaceName ?: "?"}, IPv6: ${if (v6) "есть" else "нет"}, частный DNS: $dot, Android ${Build.VERSION.RELEASE}")
-            if (lp?.privateDnsServerName != null) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && lp?.privateDnsServerName != null) {
                 AppLog.add(TAG, "включён строгий «Частный DNS» — если YouTube пишет «нет сети», выключи его в настройках сети")
             }
         } catch (e: Exception) {
@@ -290,7 +293,24 @@ class DzVpnService : VpnService() {
         super.onDestroy()
     }
 
-    private fun targetApps(): List<String> = YOUTUBE_APPS + if (BuildConfig.DEBUG) DEBUG_APPS else emptyList()
+    private fun targetApps(): List<String> {
+        val launcherIntents = listOf(
+            Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LEANBACK_LAUNCHER),
+            Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER),
+        )
+        val launchable = launcherIntents.flatMap { intent ->
+            packageManager.queryIntentActivities(intent, 0).mapNotNull { it.activityInfo?.packageName }
+        }.distinct()
+        val markers = listOf("youtube", "smarttube", "revanced", "rvx", "ютуб")
+        val detected = launchable.filter { pkg ->
+            val label = runCatching {
+                packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString()
+            }.getOrDefault("")
+            val identity = "$pkg $label".lowercase()
+            markers.any(identity::contains)
+        }
+        return (YOUTUBE_APPS + detected + if (BuildConfig.DEBUG) DEBUG_APPS else emptyList()).distinct()
+    }
 
     private fun tunnelConfig() = """
         tunnel:
