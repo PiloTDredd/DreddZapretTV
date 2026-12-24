@@ -53,8 +53,10 @@ object Tester {
         val imagesOk get() = IMAGES.none { it in failed }
         /** Провайдер временно закрыл адреса: вариант не виноват, проверку надо повторить позже. */
         val ipBlocked get() = ok == 0 && attempts > 0 && connFails * 2 >= attempts
-        /** YouTube можно пользоваться: открывается и играет хоть с одного видеосервера. */
-        val usable get() = coreOk && videoOk > 0 && localOk != false
+        /** YouTube можно пользоваться: открываются сайт/API и хотя бы один видеосервер.
+         * Проверка вычисленного локального кэша полезна для диагностики, но отдельный отказ
+         * этого адреса не должен блокировать рабочую стратегию: Google может выдать другой узел. */
+        val usable get() = coreOk && videoOk > 0
         /** Сначала — чтобы YouTube работал, потом превью, потом число видеосерверов, потом остальное. */
         val score get() = (if (usable) 1000 else 0) + (if (imagesOk) 500 else 0) + (if (localOk == true) 300 else 0) + videoOk * 100 + ok
     }

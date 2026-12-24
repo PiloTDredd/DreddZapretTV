@@ -22,8 +22,8 @@ android {
         applicationId = "com.pilotdredd.dreddzapret"
         minSdk = 24
         targetSdk = 37
-        versionCode = 7
-        versionName = "2.0"
+        versionCode = 8
+        versionName = "2.0.1"
     }
 
     signingConfigs {
@@ -64,6 +64,7 @@ dependencies {
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
+    testImplementation("junit:junit:4.13.2")
     // QR-код с адресом лога (только кодирование, без камеры)
     implementation("com.google.zxing:core:3.5.3")
 }
