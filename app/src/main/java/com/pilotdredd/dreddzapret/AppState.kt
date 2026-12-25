@@ -12,6 +12,7 @@ object AppState {
     val message = MutableStateFlow("")
     /** Обход включён, но проверка после включения не прошла. Пусто — всё хорошо. */
     val problem = MutableStateFlow("")
+    val autoStartEnabled = MutableStateFlow(false)
     /** Ручной подбор только что не нашёл рабочего варианта: при ближайшем включении сами не перебираем. */
     @Volatile var allTried = false
 
@@ -24,4 +25,15 @@ object AppState {
         prefs(ctx).edit().putString("strategy", s).apply()
 
     fun hasPicked(ctx: Context) = prefs(ctx).contains("strategy")
+
+    fun autoStart(ctx: Context) = prefs(ctx).getBoolean("auto_start", false)
+
+    fun setAutoStart(ctx: Context, enabled: Boolean) {
+        prefs(ctx).edit().putBoolean("auto_start", enabled).apply()
+        autoStartEnabled.value = enabled
+    }
+
+    fun loadPreferences(ctx: Context) {
+        autoStartEnabled.value = autoStart(ctx)
+    }
 }

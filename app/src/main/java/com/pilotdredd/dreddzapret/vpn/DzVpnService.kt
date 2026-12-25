@@ -9,6 +9,9 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.net.VpnService
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import com.pilotdredd.dreddzapret.AppLog
@@ -21,6 +24,7 @@ import com.pilotdredd.dreddzapret.engine.ByeDpi
 import com.pilotdredd.dreddzapret.engine.Route
 import com.pilotdredd.dreddzapret.engine.Strategies
 import com.pilotdredd.dreddzapret.engine.Tester
+import com.pilotdredd.dreddzapret.engine.NetworkProfiles
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import java.io.File
@@ -36,6 +40,11 @@ class DzVpnService : VpnService() {
     private var dpi: ByeDpi? = null
     /** Всё включение/выключение — в одном фоновом потоке: Android запрещает сеть в главном. */
     private val worker = java.util.concurrent.Executors.newSingleThreadExecutor()
+    @Volatile private var activeTransport = "other"
+    @Volatile private var pendingTransport: String? = null
+    private val physicalNetworks = java.util.concurrent.ConcurrentHashMap<Network, String>()
+    @Volatile private var networkCallback: android.net.ConnectivityManager.NetworkCallback? = null
+    @Volatile private var networkSwitchAllowed = false
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         // «Выключить» и перезапуск прерывают перебор вариантов: он может идти минуты
@@ -43,7 +52,13 @@ class DzVpnService : VpnService() {
         val no = commands.get()
         val searchNo = searches.get()
         when (intent?.action) {
+            ACTION_BOOT_START -> {
+                startForegroundCompat()
+                worker.execute { startAll(startId, no, searchNo) }
+            }
             ACTION_STOP -> {
+                networkSwitchAllowed = false
+                pendingTransport = null
                 // Текущая проверка доработает несколько секунд — покажем, что нажатие принято
                 if (AppState.status.value == Status.STARTING) AppState.message.value = "Останавливаю…"
                 worker.execute { stopAll(); stopSelf(startId) }
@@ -51,6 +66,7 @@ class DzVpnService : VpnService() {
             }
             // Одной командой: «стоп» и «старт» подряд гасили сервис уже после нового запуска
             ACTION_RESTART -> {
+                networkSwitchAllowed = false
                 startForegroundCompat()
                 worker.execute { teardown(); startAll(startId, no, searchNo) }
             }
@@ -101,8 +117,11 @@ class DzVpnService : VpnService() {
             val cfg = File(filesDir, "tunnel.yml").apply { writeText(tunnelConfig()) }
             if (!TunnelNative.TProxyStartService(cfg.absolutePath, fd.fd)) error("туннель не запустился")
 
+            watchUnderlyingNetworks()
+
             AppLog.add(TAG, "включено, приложений: $added, DNS: ${route.dns.joinToString()}")
             AppState.status.value = Status.ON
+            networkSwitchAllowed = true
             watchTraffic(fd)
         } catch (e: Throwable) {
             AppLog.add(TAG, "ошибка: ${e.javaClass.simpleName} ${e.message}")
@@ -137,7 +156,9 @@ class DzVpnService : VpnService() {
         // Ручной подбор только что всё перебрал — второй раз подряд не мучаем
         val justTried = AppState.allTried
         AppState.allTried = false
-        val saved = AppState.strategy(ctx)
+        val transport = pendingTransport.also { pendingTransport = null } ?: NetworkProfiles.transport(ctx)
+        activeTransport = transport
+        val saved = NetworkProfiles.strategy(ctx, transport) ?: AppState.strategy(ctx)
         val route = Route.find(ctx, d, saved, onCrash)
             ?: error("DNS не отвечает или подменяется. Проверь интернет и пришли нам лог: «Лог» → «Отправить лог»")
         if (commands.get() != commandNo) return@runBlocking null
@@ -178,6 +199,7 @@ class DzVpnService : VpnService() {
             if (!d.start(saved, allowUdp = true, dnsFakeTtl = route.fakeTtl, onCrash = onCrash)) error("движок не запустился")
         }
         if (good(first)) {
+            NetworkProfiles.remember(ctx, transport, saved)
             AppLog.add(TAG, "YouTube отвечает")
             return@runBlocking route
         }
@@ -201,6 +223,7 @@ class DzVpnService : VpnService() {
         val (strategy, result) = best
         if (!d.start(strategy, allowUdp = true, dnsFakeTtl = route.fakeTtl, onCrash = onCrash)) error("движок не запустился")
         if (searches.get() == searchNo && strategy != saved && result.usable) AppState.setStrategy(ctx, strategy)
+        if (result.usable) NetworkProfiles.remember(ctx, transport, strategy)
         AppState.problem.value = when {
             result.ipBlocked -> "Провайдер закрыл адреса YouTube целиком. Подожди 5–10 минут и нажми «Подобрать заново». Не помогло — пришли лог"
             result.coreOk && result.videoOk > 0 && result.localOk == false ->
@@ -247,6 +270,46 @@ class DzVpnService : VpnService() {
         }
     }
 
+    /** Re-check a saved transport profile when Android loses the physical network underneath VPN. */
+    private fun watchUnderlyingNetworks() {
+        val cm = getSystemService(android.net.ConnectivityManager::class.java)
+        try {
+            networkCallback?.let { runCatching { cm.unregisterNetworkCallback(it) } }
+            physicalNetworks.clear()
+            val callback = object : android.net.ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    cm.getNetworkCapabilities(network)?.let { NetworkProfiles.classify(it) }
+                        ?.let { physicalNetworks[network] = it }
+                }
+
+                override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                    val transport = NetworkProfiles.classify(caps)
+                    if (transport == null) physicalNetworks.remove(network) else physicalNetworks[network] = transport
+                }
+
+                override fun onLost(network: Network) {
+                    val lost = physicalNetworks.remove(network) ?: return
+                    if (lost != activeTransport) return
+                    Thread({
+                        try { Thread.sleep(800) } catch (_: InterruptedException) { return@Thread }
+                        val next = physicalNetworks.values.minByOrNull(NetworkProfiles::priority) ?: return@Thread
+                        if (!networkSwitchAllowed || next == activeTransport || AppState.status.value != Status.ON) return@Thread
+                        pendingTransport = next
+                        AppLog.add(TAG, "тип сети изменился: $activeTransport → $next; проверяю локальный профиль")
+                        val commandNo = commands.incrementAndGet()
+                        val searchNo = searches.get()
+                        try { worker.execute { teardown(); startAll(0, commandNo, searchNo) } }
+                        catch (_: java.util.concurrent.RejectedExecutionException) {}
+                    }, "network-profile-switch").apply { isDaemon = true; start() }
+                }
+            }
+            networkCallback = callback
+            cm.registerNetworkCallback(NetworkRequest.Builder().addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).build(), callback)
+        } catch (e: Exception) {
+            AppLog.add(TAG, "не удалось следить за сменой сети (${e.javaClass.simpleName})")
+        }
+    }
+
     /**
      * Первые 10 минут после включения пишем в лог, сколько трафика прошло через туннель.
      * По логу сразу видно: YouTube вообще идёт через обход (0 — значит нет) и не душат ли скорость.
@@ -269,6 +332,10 @@ class DzVpnService : VpnService() {
 
     /** Снимает туннель и движок, не трогая статус и уведомление. */
     private fun teardown() {
+        networkSwitchAllowed = false
+        networkCallback?.let { cb -> runCatching { getSystemService(android.net.ConnectivityManager::class.java).unregisterNetworkCallback(cb) } }
+        networkCallback = null
+        physicalNetworks.clear()
         try { TunnelNative.TProxyStopService() } catch (_: Throwable) {}
         try { tun?.close() } catch (_: Exception) {}
         tun = null
@@ -350,6 +417,7 @@ class DzVpnService : VpnService() {
     }
 
     companion object {
+        const val ACTION_BOOT_START = "com.pilotdredd.dreddzapret.action.BOOT_START"
         const val TAG = "dzvpn"
         const val ACTION_STOP = "com.pilotdredd.dreddzapret.STOP"
         const val ACTION_RESTART = "com.pilotdredd.dreddzapret.RESTART"

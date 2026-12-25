@@ -68,6 +68,8 @@ data class UiState(
     val isTv: Boolean,
     val version: String,
     val update: Updater.State = Updater.State.Idle,
+    val autoStart: Boolean = false,
+    val showWhatsNew: Boolean = false,
 )
 
 @Composable
@@ -77,9 +79,13 @@ fun MainScreen(
     onPick: () -> Unit,
     onDonateLink: () -> Unit,
     onUpdate: () -> Unit = {},
+    onSettings: () -> Unit = {},
+    onAutoStartChange: (Boolean) -> Unit = {},
+    onWhatsNewDismissed: () -> Unit = {},
 ) {
     var showLog by remember { mutableStateOf(false) }
     var showQr by remember { mutableStateOf(false) }
+    var showSettings by remember { mutableStateOf(false) }
     val powerFocus = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { powerFocus.requestFocus() } }
 
@@ -136,7 +142,7 @@ fun MainScreen(
             Modifier.fillMaxSize().padding(top = if (festive) 96.dp else 64.dp, bottom = 16.dp)
         ) {
             val wide = maxWidth > maxHeight
-            if (wide) HeroLayout(s, onToggle, onPick, onUpdate, powerFocus, onQr = { showQr = true }, onLog = { showLog = true }) else Row(
+            if (wide) HeroLayout(s, onToggle, onPick, onUpdate, powerFocus, onQr = { showQr = true }, onLog = { showLog = true }, onSettings = { showSettings = true }) else Row(
                 Modifier.fillMaxSize(),
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically
@@ -197,7 +203,10 @@ fun MainScreen(
                         if (!wide) Pill("☕  На кофе", accent = true, onClick = { if (s.isTv) showQr = true else onDonateLink() })
                     }
                     Spacer(Modifier.height(12.dp))
-                    Pill("Лог", onClick = { showLog = true })
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Pill("Лог", onClick = { showLog = true })
+                        Pill("Настройки", onClick = { showSettings = true })
+                    }
                 }
                 if (wide) {
                     Spacer(Modifier.width(64.dp))
@@ -210,6 +219,8 @@ fun MainScreen(
 
         if (showLog) LogDialog(s, onClose = { showLog = false })
         if (showQr) DonateQrDialog(onClose = { showQr = false })
+        if (showSettings) SettingsDialog(s, onClose = { showSettings = false }, onAutoStartChange, onSettings)
+        if (s.showWhatsNew) WhatsNewDialog(onClose = onWhatsNewDismissed)
     }
 }
 
@@ -462,7 +473,7 @@ fun DonateQrDialog(onClose: () -> Unit) {
 @Composable
 private fun HeroLayout(
     s: UiState, onToggle: () -> Unit, onPick: () -> Unit, onUpdate: () -> Unit, focus: FocusRequester,
-    onQr: () -> Unit, onLog: () -> Unit,
+    onQr: () -> Unit, onLog: () -> Unit, onSettings: () -> Unit,
 ) {
     val on = s.status == Status.ON
     Box(Modifier.fillMaxSize()) {
@@ -498,6 +509,8 @@ private fun HeroLayout(
                 Pill("Подобрать заново", enabled = !s.picking, onClick = onPick)
                 Pill("Лог", onClick = onLog)
             }
+            Spacer(Modifier.height(10.dp))
+            Pill("Настройки", onClick = onSettings)
         }
 
         Box(Modifier.align(Alignment.BottomEnd).padding(end = 40.dp, bottom = 22.dp)) { DonateCorner(onQr) }

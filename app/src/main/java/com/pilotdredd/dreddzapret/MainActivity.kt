@@ -12,9 +12,12 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.*
 import androidx.lifecycle.lifecycleScope
 import com.pilotdredd.dreddzapret.engine.ByeDpi
+import com.pilotdredd.dreddzapret.engine.StrategySelectionPolicy
+import com.pilotdredd.dreddzapret.engine.NetworkProfiles
 import com.pilotdredd.dreddzapret.ui.MainScreen
 import com.pilotdredd.dreddzapret.ui.UiState
 import com.pilotdredd.dreddzapret.update.Updater
+import com.pilotdredd.dreddzapret.update.WhatsNewPolicy
 import com.pilotdredd.dreddzapret.engine.Route
 import com.pilotdredd.dreddzapret.engine.Strategies
 import com.pilotdredd.dreddzapret.engine.Tester
@@ -31,6 +34,7 @@ class MainActivity : ComponentActivity() {
     private val pickText = MutableStateFlow("")
     private val pickProgress = MutableStateFlow(0f)
     private var enableAfterPermission = false
+    private var showWhatsNew by mutableStateOf(false)
 
     private val vpnPermission = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -42,6 +46,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        AppState.loadPreferences(this)
+        showWhatsNew = WhatsNewTracker.begin(this)
         setContent {
             val status by AppState.status.collectAsState()
             val problem by AppState.problem.collectAsState()
@@ -50,6 +56,7 @@ class MainActivity : ComponentActivity() {
             val pText by pickText.collectAsState()
             val progress by pickProgress.collectAsState()
             val update by Updater.state.collectAsState()
+            val autoStart by AppState.autoStartEnabled.collectAsState()
             MainScreen(
                 s = UiState(
                     status = status,
@@ -62,11 +69,19 @@ class MainActivity : ComponentActivity() {
                     isTv = isTv(),
                     version = BuildConfig.VERSION_NAME,
                     update = update,
+                    autoStart = autoStart,
+                    showWhatsNew = showWhatsNew,
                 ),
                 onToggle = { toggle() },
                 onPick = { autopick(enableAfter = false) },
                 onDonateLink = { openDonate() },
                 onUpdate = { startUpdate() },
+                onSettings = { openTelegram() },
+                onAutoStartChange = { AppState.setAutoStart(this, it) },
+                onWhatsNewDismissed = {
+                    WhatsNewTracker.acknowledge(this)
+                    showWhatsNew = false
+                },
             )
         }
     }
@@ -107,6 +122,14 @@ class MainActivity : ComponentActivity() {
             startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(DONATE_URL)))
         } catch (_: Exception) {
             AppState.message.value = "Не нашёл браузер. Ссылка: $DONATE_URL"
+        }
+    }
+
+    private fun openTelegram() {
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(TELEGRAM_URL)))
+        } catch (_: Exception) {
+            AppState.message.value = "Не нашёл приложение для ссылки: $TELEGRAM_URL"
         }
     }
 
@@ -191,13 +214,20 @@ class MainActivity : ComponentActivity() {
             picking.value = false
             val b = best
             if (b == null || b.second.ok == 0) {
+                // The full list has already been checked. Do not immediately launch the same
+                // long scan again when the user turns the VPN on after this failed attempt.
+                AppState.allTried = StrategySelectionPolicy.skipImmediateRetry(searchCompleted = true, result = b?.second)
                 pickText.value = if (b?.second?.ipBlocked == true)
                     "Провайдер закрыл адреса YouTube целиком. Подожди 5–10 минут и нажми «Подобрать заново». Не помогло — пришли лог"
                 else "Не нашёл рабочую стратегию. Пришли нам лог: «Лог» → «Отправить лог»"
                 return@launch
             }
-            AppState.setStrategy(ctx, b.first)
-            AppState.allTried = !b.second.usable
+            // Partial probe success is not a usable strategy. Keep the last known selection
+            // instead of persisting the best failing candidate from this scan.
+            val persisted = StrategySelectionPolicy.persistedStrategy(AppState.strategy(ctx), b.first, b.second)
+            if (persisted != AppState.strategy(ctx)) AppState.setStrategy(ctx, persisted)
+            if (b.second.usable) NetworkProfiles.remember(ctx, NetworkProfiles.transport(ctx), b.first)
+            AppState.allTried = StrategySelectionPolicy.skipImmediateRetry(searchCompleted = true, result = b.second)
             pickText.value = if (b.second.allOk) "Готово: нашёл рабочую настройку ✅"
                 else if (b.second.ipBlocked) "Провайдер закрыл адреса YouTube целиком. Подожди 5–10 минут и попробуй ещё раз"
                 else if (b.second.coreOk && b.second.videoOk > 0 && b.second.localOk == false) "Меню откроется, но видеосервер провайдера закрыт — видео может не идти. Пришли нам лог: «Лог» → «Отправить лог»"
@@ -212,4 +242,27 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+/** Detect an update from PackageManager's install/update timestamps or existing app preferences. */
+private object WhatsNewTracker {
+    private const val KEY = "whats_new_seen"
+
+    fun begin(ctx: Context): Boolean {
+        val prefs = ctx.getSharedPreferences("dz", Context.MODE_PRIVATE)
+        val seen = prefs.getString(KEY, null)
+        val packageInfo = ctx.packageManager.getPackageInfo(ctx.packageName, 0)
+        val previousInstall = packageInfo.lastUpdateTime > packageInfo.firstInstallTime ||
+            prefs.all.keys.any { it != KEY }
+        val show = WhatsNewPolicy.shouldShow(seen, BuildConfig.VERSION_NAME, previousInstall)
+        // Mark at display time so process recreation or a reboot cannot show the same release twice.
+        if (show || seen == null) prefs.edit().putString(KEY, BuildConfig.VERSION_NAME).apply()
+        return show
+    }
+
+    fun acknowledge(ctx: Context) {
+        ctx.getSharedPreferences("dz", Context.MODE_PRIVATE).edit()
+            .putString(KEY, BuildConfig.VERSION_NAME).apply()
+    }
+}
+
 const val DONATE_URL = "https://pay.cloudtips.ru/p/129557e1"
+const val TELEGRAM_URL = "https://t.me/pilotdreddtech"

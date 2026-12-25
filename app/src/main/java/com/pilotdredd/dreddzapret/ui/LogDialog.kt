@@ -1,6 +1,7 @@
 package com.pilotdredd.dreddzapret.ui
 
 import android.content.Intent
+import android.content.ClipData
 import android.graphics.Bitmap
 import android.os.Build
 import androidx.compose.foundation.Image
@@ -35,8 +36,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.core.content.FileProvider
 import com.pilotdredd.dreddzapret.AppLog
 import kotlinx.coroutines.launch
+import java.io.File
 
 /** Журнал на весь экран: чтобы сфотографировать и прислать. Листается кнопками — удобно с пульта. */
 @Composable
@@ -85,6 +88,7 @@ private fun SendLogDialog(s: UiState, onClose: () -> Unit) {
     val ctx = LocalContext.current
     val focus = remember { FocusRequester() }
     val report = { LogServer.report(s.strategy, s.status.name) }
+    val summary = { LogServer.summary(s.strategy, s.status.name) }
     var url by remember { mutableStateOf<String?>(null) }
     var qr by remember { mutableStateOf<ImageBitmap?>(null) }
     var started by remember { mutableStateOf(false) }
@@ -92,7 +96,7 @@ private fun SendLogDialog(s: UiState, onClose: () -> Unit) {
     // и до этого пульт ничего в окне не трогал — выглядело как зависание
     LaunchedEffect(Unit) {
         runCatching { focus.requestFocus() }
-        val u = withContext(Dispatchers.IO) { runCatching { LogServer.start(report) }.getOrNull() }
+        val u = withContext(Dispatchers.IO) { runCatching { LogServer.start(summary, report) }.getOrNull() }
         qr = u?.let { withContext(Dispatchers.Default) { qrBitmap(it) } }
         url = u
         started = true
@@ -115,8 +119,8 @@ private fun SendLogDialog(s: UiState, onClose: () -> Unit) {
             Spacer(Modifier.height(6.dp))
             Text(
                 when {
-                    url != null -> "Телефон должен быть в той же Wi-Fi. Наведи камеру на код —\nоткроется лог: «Скопировать» или «Скачать файлом»."
-                    started -> "Не нашёл домашнюю сеть. Нажми «Поделиться» или сфотографируй лог."
+                    url != null -> "Телефон в той же домашней сети: наведи камеру на QR и скачай лог (.txt)."
+                    started -> "Не нашёл домашнюю сеть. Нажми «Поделиться логом-файлом»."
                     else -> "Готовлю…"
                 },
                 color = Text2, fontSize = 13.sp, textAlign = TextAlign.Center
@@ -125,11 +129,16 @@ private fun SendLogDialog(s: UiState, onClose: () -> Unit) {
             Spacer(Modifier.height(12.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Pill("Закрыть", onClick = onClose, modifier = Modifier.focusRequester(focus))
-                Pill("Поделиться", onClick = {
-                    val send = Intent(Intent.ACTION_SEND).setType("text/plain")
-                        .putExtra(Intent.EXTRA_SUBJECT, "Лог DreddZapret TV ${s.version}")
-                        .putExtra(Intent.EXTRA_TEXT, report())
+                Pill("Поделиться файлом", onClick = {
                     try {
+                        val file = File(ctx.cacheDir, "dreddzapret-log.txt")
+                        file.writeText(report(), Charsets.UTF_8)
+                        val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.files", file)
+                        val send = Intent(Intent.ACTION_SEND).setType("text/plain")
+                            .putExtra(Intent.EXTRA_SUBJECT, "Лог DreddZapret TV ${s.version}")
+                            .putExtra(Intent.EXTRA_STREAM, uri)
+                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        send.clipData = ClipData.newUri(ctx.contentResolver, "Лог DreddZapret TV", uri)
                         ctx.startActivity(Intent.createChooser(send, "Отправить лог").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                     } catch (_: Exception) {}
                 })
