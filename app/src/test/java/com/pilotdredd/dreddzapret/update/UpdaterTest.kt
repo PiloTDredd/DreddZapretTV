@@ -1,0 +1,24 @@
+package com.pilotdredd.dreddzapret.update
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class UpdaterTest {
+    @Test fun v22IsOfferedToStableAndSberTestButNotToItselfOrNewer() {
+        assertTrue(Updater.isNewer("v2.2", "2.1.1"))
+        assertTrue(Updater.isNewer("v2.2", "2.1.1-sberbox-test1"))
+        assertFalse(Updater.isNewer("v2.2", "2.2"))
+        assertFalse(Updater.isNewer("v2.2", "2.3"))
+        assertFalse(Updater.isNewer("v2.1.1", "2.2"))
+    }
+
+    @Test fun publishedApkNameAndRepositoryMatchExistingUpdater() {
+        assertEquals("DreddZapretTV.apk", Updater.ASSET)
+        assertEquals("PiloTDredd/DreddZapretTV", Updater.REPO)
+    }
+
+    @Test fun updateKeepsWhatsNewVisibleOnceForExistingInstalls() {
+        assertTrue(WhatsNewPolicy.shouldShow("2.1.1", "2.2", hasPreviousInstall = true))
+        assertFalse(WhatsNewPolicy.shouldShow("2.2", "2.2", hasPreviousInstall = true))
+    }
+}

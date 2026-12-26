@@ -20,6 +20,7 @@ import com.pilotdredd.dreddzapret.update.Updater
 import com.pilotdredd.dreddzapret.update.WhatsNewPolicy
 import com.pilotdredd.dreddzapret.engine.Route
 import com.pilotdredd.dreddzapret.engine.Strategies
+import com.pilotdredd.dreddzapret.engine.ProbeDiagnostics
 import com.pilotdredd.dreddzapret.engine.Tester
 import com.pilotdredd.dreddzapret.vpn.DzVpnService
 import kotlinx.coroutines.Dispatchers
@@ -201,7 +202,7 @@ class MainActivity : ComponentActivity() {
                 if (!started) { AppLog.add("pick", "${i + 1}/${all.size}: движок не запустился"); continue }
                 val r = Tester.checkPatient(10810, ips, waits) { sec ->
                     for (left in sec downTo 1) {
-                        pickText.value = "Провайдер временно закрыл адреса YouTube, жду $left с… (вариант ${i + 1} из ${all.size})"
+                        pickText.value = "${ProbeDiagnostics.retryMessage(left)} (вариант ${i + 1} из ${all.size})"
                         delay(1000)
                     }
                     true
@@ -218,7 +219,7 @@ class MainActivity : ComponentActivity() {
                 // long scan again when the user turns the VPN on after this failed attempt.
                 AppState.allTried = StrategySelectionPolicy.skipImmediateRetry(searchCompleted = true, result = b?.second)
                 pickText.value = if (b?.second?.ipBlocked == true)
-                    "Провайдер закрыл адреса YouTube целиком. Подожди 5–10 минут и нажми «Подобрать заново». Не помогло — пришли лог"
+                    ProbeDiagnostics.CONNECTION_FAILURE
                 else "Не нашёл рабочую стратегию. Пришли нам лог: «Лог» → «Отправить лог»"
                 return@launch
             }
@@ -228,13 +229,13 @@ class MainActivity : ComponentActivity() {
             if (persisted != AppState.strategy(ctx)) AppState.setStrategy(ctx, persisted)
             if (b.second.usable) NetworkProfiles.remember(ctx, NetworkProfiles.transport(ctx), b.first)
             AppState.allTried = StrategySelectionPolicy.skipImmediateRetry(searchCompleted = true, result = b.second)
-            pickText.value = if (StrategySelectionPolicy.enoughForSearch(b.second)) "Проверка соединения пройдена — проверь видео ✅"
-                else if (b.second.ipBlocked) "Провайдер закрыл адреса YouTube целиком. Подожди 5–10 минут и попробуй ещё раз"
-                else if (b.second.coreOk && b.second.videoOk > 0 && b.second.localOk == false) "Меню откроется, но видеосервер провайдера закрыт — видео может не идти. Пришли нам лог: «Лог» → «Отправить лог»"
+            pickText.value = ProbeDiagnostics.warning(b.second).ifEmpty {
+                if (StrategySelectionPolicy.enoughForSearch(b.second)) "Проверка соединения пройдена — проверь видео ✅"
                 else if (!b.second.coreOk) "YouTube пока не открывается (${b.second.ok} из ${b.second.total}). Пришли нам лог: «Лог» → «Отправить лог»"
                 else if (b.second.videoOk == 0) "Видео пока не проходит (${b.second.ok} из ${b.second.total}). Пришли нам лог: «Лог» → «Отправить лог»"
                 else if (!b.second.imagesOk) "Нашёл настройку, но превью могут не грузиться"
                 else "Лучшее, что нашёл: ${b.second.ok} из ${b.second.total} проверок"
+            }
             if (AppState.status.value == Status.ON || AppState.status.value == Status.STARTING) {
                 DzVpnService.restart(ctx)
             } else if (enableAfter) enable()

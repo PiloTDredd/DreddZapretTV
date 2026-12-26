@@ -24,6 +24,7 @@ import com.pilotdredd.dreddzapret.engine.ByeDpi
 import com.pilotdredd.dreddzapret.engine.Route
 import com.pilotdredd.dreddzapret.engine.Strategies
 import com.pilotdredd.dreddzapret.engine.StrategySelectionPolicy
+import com.pilotdredd.dreddzapret.engine.ProbeDiagnostics
 import com.pilotdredd.dreddzapret.engine.Tester
 import com.pilotdredd.dreddzapret.engine.NetworkProfiles
 import kotlinx.coroutines.delay
@@ -172,11 +173,11 @@ class DzVpnService : VpnService() {
             return@runBlocking route
         }
         val waits = AtomicInteger()
-        // Пауза, пока провайдер держит адреса Google закрытыми. false — нас уже отменили
+        // Повторная проверка после массового отказа соединений. false — нас уже отменили
         val wait: suspend (Int) -> Boolean = { sec ->
             var left = sec
             while (left > 0 && commands.get() == commandNo && searches.get() == searchNo) {
-                AppState.message.value = "Провайдер временно закрыл адреса YouTube, жду $left с…"
+                AppState.message.value = ProbeDiagnostics.retryMessage(left)
                 delay(1000)
                 left--
             }
@@ -201,7 +202,9 @@ class DzVpnService : VpnService() {
         }
         if (good(first)) {
             NetworkProfiles.remember(ctx, transport, saved)
-            AppLog.add(TAG, "YouTube отвечает")
+            AppState.problem.value = ProbeDiagnostics.warning(first)
+            AppLog.add(TAG, "Основные проверки YouTube пройдены; воспроизведение не проверялось")
+            if (AppState.problem.value.isNotEmpty()) AppLog.add(TAG, AppState.problem.value)
             return@runBlocking route
         }
         AppLog.add(TAG, "YouTube НЕ отвечает: ${first.failed.joinToString()}")
@@ -225,13 +228,10 @@ class DzVpnService : VpnService() {
         if (!d.start(strategy, allowUdp = true, dnsFakeTtl = route.fakeTtl, onCrash = onCrash)) error("движок не запустился")
         if (searches.get() == searchNo && strategy != saved && result.usable) AppState.setStrategy(ctx, strategy)
         if (result.usable) NetworkProfiles.remember(ctx, transport, strategy)
-        AppState.problem.value = when {
-            result.ipBlocked -> "Провайдер закрыл адреса YouTube целиком. Подожди 5–10 минут и нажми «Подобрать заново». Не помогло — пришли лог"
-            result.coreOk && result.videoOk > 0 && result.localOk == false ->
-                "Меню откроется, но видео может не идти: видеосервер провайдера закрыт. Пришли нам лог: «Лог» → «Отправить лог»"
-            !result.usable -> "YouTube не отвечает ни с одним вариантом. Пришли нам лог: «Лог» → «Отправить лог»"
-            else -> ""
+        AppState.problem.value = ProbeDiagnostics.warning(result).ifEmpty {
+            if (!result.usable) "YouTube не отвечает ни с одним вариантом. Пришли нам лог: «Лог» → «Отправить лог»" else ""
         }
+        if (AppState.problem.value.isNotEmpty()) AppLog.add(TAG, AppState.problem.value)
         if (result.usable && !result.imagesOk) AppState.message.value = "YouTube открывается, но превью могут не грузиться"
         route
     }
@@ -452,6 +452,8 @@ class DzVpnService : VpnService() {
             "app.smarttube.fdroid",
             "app.revanced.android.youtube",
             "app.rvx.android.youtube",
+            "ru.sberdevices.startube",               // YouTube Сбер
+            "io.gh.reisxd.tizentube.cobalt",          // TizenTube Сбер
         )
         /** Только в отладочной сборке: чтобы проверять обход в браузере эмулятора. */
         val DEBUG_APPS = listOf("com.android.chrome")

@@ -20,7 +20,7 @@ class ByeDpi(private val ctx: Context, val port: Int) {
 
     @Volatile private var process: Process? = null
 
-    val isRunning: Boolean get() = process?.isAlive == true
+    val isRunning: Boolean get() = process?.isAliveCompat() == true
 
     /** allowUdp=false — только TCP (для проверки); в VPN UDP нужен для DNS. */
     fun start(strategy: String, allowUdp: Boolean = false, dnsFakeTtl: Int? = null, onCrash: () -> Unit = {}): Boolean {
@@ -78,7 +78,7 @@ class ByeDpi(private val ctx: Context, val port: Int) {
 
     private fun waitListening(): Boolean {
         repeat(40) {
-            if (process?.isAlive != true) return false
+            if (process?.isAliveCompat() != true) return false
             try {
                 Socket().use { it.connect(InetSocketAddress("127.0.0.1", port), 100) }
                 return true

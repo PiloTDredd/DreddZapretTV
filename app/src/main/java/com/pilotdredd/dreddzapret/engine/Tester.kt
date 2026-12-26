@@ -39,7 +39,7 @@ object Tester {
 
     /**
      * attempts/connFails — сколько было попыток и сколько из них не дошли даже до TCP-соединения.
-     * Так бывает, когда провайдер после срабатывания фильтра на время закрывает адреса Google целиком.
+     * Массовый отказ может иметь разные причины; эти счётчики не устанавливают виновную сторону.
      */
     data class Result(
         val ok: Int, val total: Int, val failed: List<String>, val videoOk: Int,
@@ -51,7 +51,7 @@ object Tester {
         /** Сайт и API открываются. */
         val coreOk get() = CORE.none { it in failed }
         val imagesOk get() = IMAGES.none { it in failed }
-        /** Провайдер временно закрыл адреса: вариант не виноват, проверку надо повторить позже. */
+        /** Массовый отказ соединений: полезно повторить проверку; причина и виновная сторона неизвестны. */
         val ipBlocked get() = ok == 0 && attempts > 0 && connFails * 2 >= attempts
         /** YouTube можно пользоваться: открываются сайт/API и хотя бы один видеосервер.
          * Проверка вычисленного локального кэша полезна для диагностики, но отдельный отказ
@@ -267,14 +267,13 @@ object Tester {
         AppLog.add("tester", "result $ok/${hosts.size} video=$videoOk/${videoHosts.size}${if (localOk != null) " свой=${if (localOk) "да" else "НЕТ"}" else ""} via ${socksPort ?: "direct"}")
         if (failed.isNotEmpty()) AppLog.add("tester", "не прошли: ${failed.joinToString()}")
         val r = Result(ok, hosts.size, failed, videoOk, attempts.get(), connFails.get(), localOk)
-        if (r.ipBlocked) AppLog.add("tester", "соединения не устанавливаются (${r.connFails} из ${r.attempts}): провайдер временно закрыл адреса")
+        if (r.ipBlocked) AppLog.add("tester", ProbeDiagnostics.connectionFailureLog(r))
         r
     }
 
     /**
-     * Проверка с терпением: если провайдер на время закрыл адреса Google (так делает ТСПУ после
-     * срабатывания фильтра), ждём и проверяем ещё раз. Иначе все следующие варианты тоже
-     * «не работают», хотя дело не в них.
+     * При массовом отказе соединений ждём и проверяем ещё раз, прежде чем менять вариант.
+     * Это не устанавливает причину отказа и не доказывает блокировку со стороны провайдера.
      * wait(секунды) — показать человеку, что ждём; вернуть false, если ждать уже не нужно (отмена).
      */
     suspend fun checkPatient(

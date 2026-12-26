@@ -34,6 +34,8 @@
         <package android:name="app.smarttube.fdroid" />
         <package android:name="app.revanced.android.youtube" />
         <package android:name="app.rvx.android.youtube" />
+        <package android:name="ru.sberdevices.startube" />
+        <package android:name="io.gh.reisxd.tizentube.cobalt" />
         <package android:name="com.android.chrome" />
         <!-- Названия пакетов альтернативных YouTube-клиентов меняются; launcher-список
              позволяет найти только запускаемые ТВ-приложения и отобрать YouTube по имени. -->

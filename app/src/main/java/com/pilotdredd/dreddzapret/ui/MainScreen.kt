@@ -167,7 +167,7 @@ fun MainScreen(
                     Spacer(Modifier.height(12.dp))
                     val (title, color) = when {
                         s.picking -> "Подбираю настройку…" to OrangeLight
-                        s.status == Status.ON && s.problem.isNotEmpty() -> "YouTube не отвечает" to Orange
+                        s.status == Status.ON && s.problem.isNotEmpty() -> "Проверь воспроизведение" to Orange
                         s.status == Status.ON -> "Соединение с YouTube есть" to Green
                         s.status == Status.STARTING -> "Включаю…" to OrangeLight
                         s.status == Status.ERROR -> "Не получилось включить" to Orange

@@ -1,0 +1,18 @@
+package com.pilotdredd.dreddzapret.engine
+
+/** Probe diagnostics describe observed connectivity, not the cause or real video playback. */
+internal object ProbeDiagnostics {
+    const val CONNECTION_FAILURE = "Соединения с серверами YouTube не устанавливаются. Проверь интернет и повтори подбор позже. Не помогло — пришли лог"
+    const val LOCAL_CACHE_FAILURE = "Локальный видеосервер не ответил. Основные проверки соединения прошли — проверь видео. Если оно не запускается, пришли TXT-лог"
+
+    fun warning(result: Tester.Result): String = when {
+        result.ipBlocked -> CONNECTION_FAILURE
+        result.coreOk && result.videoOk > 0 && result.localOk == false -> LOCAL_CACHE_FAILURE
+        else -> ""
+    }
+
+    fun retryMessage(seconds: Int): String = "Соединения не устанавливаются, повторная проверка через $seconds с…"
+
+    fun connectionFailureLog(result: Tester.Result): String =
+        "соединения не устанавливаются (${result.connFails} из ${result.attempts}): причина не установлена"
+}
