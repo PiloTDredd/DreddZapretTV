@@ -2,6 +2,9 @@ package com.pilotdredd.dreddzapret.engine
 
 /** Rules for keeping a manual strategy scan from persisting a candidate that failed its probes. */
 internal object StrategySelectionPolicy {
+    /** A local video cache may fail even when the YouTube UI and video hosts respond. */
+    fun enoughForSearch(result: Tester.Result): Boolean = result.usable && result.imagesOk
+
     fun persistedStrategy(current: String, candidate: String, result: Tester.Result): String =
         if (result.usable) candidate else current
 

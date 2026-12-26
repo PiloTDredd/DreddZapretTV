@@ -23,6 +23,7 @@ import com.pilotdredd.dreddzapret.Status
 import com.pilotdredd.dreddzapret.engine.ByeDpi
 import com.pilotdredd.dreddzapret.engine.Route
 import com.pilotdredd.dreddzapret.engine.Strategies
+import com.pilotdredd.dreddzapret.engine.StrategySelectionPolicy
 import com.pilotdredd.dreddzapret.engine.Tester
 import com.pilotdredd.dreddzapret.engine.NetworkProfiles
 import kotlinx.coroutines.delay
@@ -163,7 +164,7 @@ class DzVpnService : VpnService() {
             ?: error("DNS не отвечает или подменяется. Проверь интернет и пришли нам лог: «Лог» → «Отправить лог»")
         if (commands.get() != commandNo) return@runBlocking null
 
-        fun good(r: Tester.Result) = r.usable && r.imagesOk
+        fun good(r: Tester.Result) = StrategySelectionPolicy.enoughForSearch(r)
         Tester.reset()
         var ips = Tester.resolve(PORT, route)
         if (!Tester.online(ips)) {
@@ -404,7 +405,7 @@ class DzVpnService : VpnService() {
         val n: Notification = (if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, CHANNEL)
             else @Suppress("DEPRECATION") Notification.Builder(this))
             .setContentTitle("DreddZapret TV включён")
-            .setContentText("YouTube работает через обход")
+            .setContentText("Обход включён — проверь воспроизведение")
             .setSmallIcon(R.drawable.ic_stat)
             .setContentIntent(open)
             .setOngoing(true)

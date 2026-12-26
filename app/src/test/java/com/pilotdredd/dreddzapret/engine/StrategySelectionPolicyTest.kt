@@ -7,6 +7,22 @@ import org.junit.Test
 
 class StrategySelectionPolicyTest {
     @Test
+    fun localCacheFailureDoesNotContinueSearchAfterUsableProbe() {
+        val result = Tester.Result(
+            ok = 8,
+            total = 9,
+            failed = listOf("rr1---sn-u15hn5-5t.googlevideo.com"),
+            videoOk = 4,
+            localOk = false,
+        )
+
+        assertFalse(result.allOk)
+        assertTrue(StrategySelectionPolicy.enoughForSearch(result))
+        assertFalse(StrategySelectionPolicy.enoughForSearch(result.copy(failed = listOf("www.youtube.com"))))
+        assertFalse(StrategySelectionPolicy.enoughForSearch(result.copy(failed = listOf("i.ytimg.com"))))
+    }
+
+    @Test
     fun failedCandidateDoesNotReplaceLastSavedStrategy() {
         val failed = Tester.Result(
             ok = 7,

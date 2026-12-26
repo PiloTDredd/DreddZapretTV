@@ -168,7 +168,7 @@ fun MainScreen(
                     val (title, color) = when {
                         s.picking -> "Подбираю настройку…" to OrangeLight
                         s.status == Status.ON && s.problem.isNotEmpty() -> "YouTube не отвечает" to Orange
-                        s.status == Status.ON -> "YouTube работает" to Green
+                        s.status == Status.ON -> "Соединение с YouTube есть" to Green
                         s.status == Status.STARTING -> "Включаю…" to OrangeLight
                         s.status == Status.ERROR -> "Не получилось включить" to Orange
                         else -> "Нажми, чтобы включить" to Text1
@@ -177,7 +177,7 @@ fun MainScreen(
                     Spacer(Modifier.height(6.dp))
                     val hint = (if (s.picking) s.message else s.problem.ifEmpty { s.message }).ifEmpty {
                         when (s.status) {
-                            Status.ON -> "Можно открывать YouTube"
+                            Status.ON -> "Открой YouTube и проверь видео"
                             Status.OFF -> "YouTube, YouTube Music и SmartTube"
                             else -> ""
                         }
@@ -522,7 +522,7 @@ private fun StatusLine(s: UiState) {
     val (text, color) = when {
         s.picking -> (s.message.ifEmpty { "Подбираю настройку…" }) to OrangeLight
         s.status == Status.ON && s.problem.isNotEmpty() -> s.problem to Orange
-        s.status == Status.ON -> "Работает — можно открывать YouTube" to Green
+        s.status == Status.ON -> "Соединение проверено — проверь видео" to Green
         s.status == Status.STARTING -> "Включаю…" to OrangeLight
         s.status == Status.ERROR -> (s.message.ifEmpty { "Не получилось включить" }) to Orange
         else -> "Сейчас выключено" to Text2

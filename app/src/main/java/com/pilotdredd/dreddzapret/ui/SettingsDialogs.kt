@@ -99,13 +99,12 @@ internal fun WhatsNewDialog(onClose: () -> Unit) {
                 .padding(horizontal = 30.dp, vertical = 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Text("Что нового в 2.1", color = Text1, fontSize = 24.sp)
+            Text("Что нового в 2.1.1", color = Text1, fontSize = 24.sp)
             Spacer(Modifier.height(14.dp))
             Text(
-                "• Автозапуск обхода после перезагрузки ТВ — включается в настройках.\n\n" +
-                    "• Рабочие настройки запоминаются отдельно для Wi‑Fi, мобильной сети и Ethernet.\n\n" +
-                    "• Лог можно скачать на ТВ или отправить файлом с телефона.\n\n" +
-                    "• В настройках есть ссылка и QR на Telegram проекта.",
+                "• Первый подбор останавливается, когда основные проверки и превью прошли, даже если локальный видеокэш не ответил.\n\n" +
+                    "• Статус соединения теперь предлагает проверить реальное воспроизведение видео.\n\n" +
+                    "• Если видео не запускается, пришли свежий TXT-лог из приложения.",
                 color = Text1, fontSize = 15.sp, textAlign = TextAlign.Start
             )
             Spacer(Modifier.height(20.dp))

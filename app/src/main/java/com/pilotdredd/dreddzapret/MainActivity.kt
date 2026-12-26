@@ -209,7 +209,7 @@ class MainActivity : ComponentActivity() {
                 withContext(Dispatchers.IO) { dpi.stop() }
                 AppLog.add("pick", "${i + 1}/${all.size}: ${r.ok}/${r.total}, видео ${r.videoOk} :: $s")
                 if (best == null || r.score > best.second.score) best = s to r
-                if (r.allOk) break
+                if (StrategySelectionPolicy.enoughForSearch(r)) break
             }
             picking.value = false
             val b = best
@@ -228,7 +228,7 @@ class MainActivity : ComponentActivity() {
             if (persisted != AppState.strategy(ctx)) AppState.setStrategy(ctx, persisted)
             if (b.second.usable) NetworkProfiles.remember(ctx, NetworkProfiles.transport(ctx), b.first)
             AppState.allTried = StrategySelectionPolicy.skipImmediateRetry(searchCompleted = true, result = b.second)
-            pickText.value = if (b.second.allOk) "Готово: нашёл рабочую настройку ✅"
+            pickText.value = if (StrategySelectionPolicy.enoughForSearch(b.second)) "Проверка соединения пройдена — проверь видео ✅"
                 else if (b.second.ipBlocked) "Провайдер закрыл адреса YouTube целиком. Подожди 5–10 минут и попробуй ещё раз"
                 else if (b.second.coreOk && b.second.videoOk > 0 && b.second.localOk == false) "Меню откроется, но видеосервер провайдера закрыт — видео может не идти. Пришли нам лог: «Лог» → «Отправить лог»"
                 else if (!b.second.coreOk) "YouTube пока не открывается (${b.second.ok} из ${b.second.total}). Пришли нам лог: «Лог» → «Отправить лог»"
