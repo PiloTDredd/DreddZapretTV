@@ -24,6 +24,7 @@ import com.pilotdredd.dreddzapret.engine.ProbeDiagnostics
 import com.pilotdredd.dreddzapret.engine.Tester
 import com.pilotdredd.dreddzapret.vpn.DzVpnService
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
@@ -164,6 +165,7 @@ class MainActivity : ComponentActivity() {
             // Без обхода YouTube не проверяем: открытые запросы к YouTube у части провайдеров (Скайнет,
             // Ростелеком) закрывают адреса Google на минуты, и весь подбор потом идёт по закрытым адресам
             val dpi = ByeDpi(ctx, 10810)
+            try {
             var best: Pair<String, Tester.Result>? = null
             val all = Strategies.list
             pickText.value = "Ищу DNS без подмены…"
@@ -177,7 +179,7 @@ class MainActivity : ComponentActivity() {
                 picking.value = false
                 return@launch
             }
-            val ips = Tester.resolve(10810, route)
+            val ips = Tester.resolve(dpi.port, route)
             if (!Tester.online(ips)) {
                 withContext(Dispatchers.IO) { dpi.stop() }
                 pickText.value = "Google не отвечает — проверь интернет и попробуй ещё раз"
@@ -186,7 +188,7 @@ class MainActivity : ComponentActivity() {
             }
             // Сначала — пропускает ли движок трафик вообще (без хитростей). Если нет, перебор бессмысленен
             pickText.value = "Проверяю движок…"
-            val engine = if (withContext(Dispatchers.IO) { dpi.start("") }) Tester.engineCheck(10810) else Tester.Engine.BROKEN
+            val engine = if (withContext(Dispatchers.IO) { dpi.start("") }) Tester.engineCheck(dpi.port) else Tester.Engine.BROKEN
             if (engine == Tester.Engine.BROKEN) {
                 withContext(Dispatchers.IO) { dpi.stop() }
                 pickText.value = "Движок не работает на этом устройстве. Пришли нам лог: «Лог» → «Отправить лог»"
@@ -194,13 +196,15 @@ class MainActivity : ComponentActivity() {
                 return@launch
             }
             val waits = AtomicInteger()
+            var extraTries = 0
+            var blockedInRow = 0
             for ((i, s) in all.withIndex()) {
                 if (!ByeDpi.supported(s)) { AppLog.add("pick", "${i + 1}/${all.size}: пропускаю, нужен -S :: $s"); continue }
                 pickText.value = "Пробую вариант ${i + 1} из ${all.size}…"
                 pickProgress.value = (i + 1f) / (all.size + 1f)
                 val started = withContext(Dispatchers.IO) { dpi.start(s) }
                 if (!started) { AppLog.add("pick", "${i + 1}/${all.size}: движок не запустился"); continue }
-                val r = Tester.checkPatient(10810, ips, waits) { sec ->
+                val r = Tester.checkPatient(dpi.port, ips, waits) { sec ->
                     for (left in sec downTo 1) {
                         pickText.value = "${ProbeDiagnostics.retryMessage(left)} (вариант ${i + 1} из ${all.size})"
                         delay(1000)
@@ -210,7 +214,14 @@ class MainActivity : ComponentActivity() {
                 withContext(Dispatchers.IO) { dpi.stop() }
                 AppLog.add("pick", "${i + 1}/${all.size}: ${r.ok}/${r.total}, видео ${r.videoOk} :: $s")
                 if (best == null || r.score > best.second.score) best = s to r
-                if (StrategySelectionPolicy.enoughForSearch(r)) break
+                if (StrategySelectionPolicy.stopSearch(r, extraTries)) break
+                // Подходящий вариант уже есть, но видеосервер не ответил: ищем лучше, но недолго
+                if (best?.second?.let(StrategySelectionPolicy::enoughForSearch) == true && ++extraTries > StrategySelectionPolicy.LOCAL_CACHE_TRIES) break
+                blockedInRow = if (r.ipBlocked) blockedInRow + 1 else 0
+                if (StrategySelectionPolicy.addressesClosed(blockedInRow, waits.get())) {
+                    AppLog.add("pick", "адреса YouTube не отвечают совсем, останавливаю перебор")
+                    break
+                }
             }
             picking.value = false
             val b = best
@@ -239,6 +250,11 @@ class MainActivity : ComponentActivity() {
             if (AppState.status.value == Status.ON || AppState.status.value == Status.STARTING) {
                 DzVpnService.restart(ctx)
             } else if (enableAfter) enable()
+            } finally {
+                // Экран могли закрыть во время подбора: корутина отменяется, но движок надо остановить
+                withContext(NonCancellable + Dispatchers.IO) { dpi.stop() }
+                picking.value = false
+            }
         }
     }
 }
