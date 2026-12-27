@@ -54,4 +54,21 @@ class StrategySelectionPolicyTest {
         assertFalse(StrategySelectionPolicy.skipImmediateRetry(searchCompleted = false, result = failed))
         assertFalse(StrategySelectionPolicy.skipImmediateRetry(searchCompleted = true, result = failed.copy(failed = listOf("i.ytimg.com"), videoOk = 4)))
     }
+
+    @Test
+    fun localCacheFailureAllowsOnlyFewExtraTries() {
+        val r = Tester.Result(ok = 8, total = 9, failed = listOf("rr1---sn-x.googlevideo.com"), videoOk = 4, localOk = false)
+        assertFalse(StrategySelectionPolicy.stopSearch(r, extraTries = 0))
+        assertTrue(StrategySelectionPolicy.stopSearch(r, extraTries = StrategySelectionPolicy.LOCAL_CACHE_TRIES))
+        assertTrue(StrategySelectionPolicy.stopSearch(r.copy(localOk = true), extraTries = 0))
+        assertTrue(StrategySelectionPolicy.stopSearch(r.copy(localOk = null), extraTries = 0))
+        assertFalse(StrategySelectionPolicy.stopSearch(r.copy(failed = Tester.UI_HOSTS), extraTries = 9))
+    }
+
+    @Test
+    fun closedAddressesStopSearchOnlyAfterWaiting() {
+        assertFalse(StrategySelectionPolicy.addressesClosed(blockedInRow = 3, waits = 0))
+        assertFalse(StrategySelectionPolicy.addressesClosed(blockedInRow = 2, waits = Tester.MAX_WAITS))
+        assertTrue(StrategySelectionPolicy.addressesClosed(blockedInRow = 3, waits = Tester.MAX_WAITS))
+    }
 }

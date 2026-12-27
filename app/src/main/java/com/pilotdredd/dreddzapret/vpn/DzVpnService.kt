@@ -116,7 +116,7 @@ class DzVpnService : VpnService() {
 
             val fd = b.establish() ?: error("Android не дал включить VPN")
             tun = fd
-            val cfg = File(filesDir, "tunnel.yml").apply { writeText(tunnelConfig()) }
+            val cfg = File(filesDir, "tunnel.yml").apply { writeText(tunnelConfig(dpi?.port ?: PORT)) }
             if (!TunnelNative.TProxyStartService(cfg.absolutePath, fd.fd)) error("туннель не запустился")
 
             watchUnderlyingNetworks()
@@ -125,6 +125,8 @@ class DzVpnService : VpnService() {
             AppState.status.value = Status.ON
             networkSwitchAllowed = true
             watchTraffic(fd)
+            val port = dpi?.port ?: PORT
+            Thread({ Tester.logStream(port) }, "stream-probe").apply { isDaemon = true }.start()
         } catch (e: Throwable) {
             AppLog.add(TAG, "ошибка: ${e.javaClass.simpleName} ${e.message}")
             stopAll()
@@ -167,12 +169,14 @@ class DzVpnService : VpnService() {
 
         fun good(r: Tester.Result) = StrategySelectionPolicy.enoughForSearch(r)
         Tester.reset()
-        var ips = Tester.resolve(PORT, route)
+        var ips = Tester.resolve(d.port, route)
         if (!Tester.online(ips)) {
             AppState.problem.value = "Google не отвечает — проверь интернет"
             return@runBlocking route
         }
-        val waits = AtomicInteger()
+        // Ручной подбор уже ждал: второй раз подряд паузы не повторяем
+        val waits = AtomicInteger(if (justTried) Tester.MAX_WAITS else 0)
+        var blockedInRow = 0
         // Повторная проверка после массового отказа соединений. false — нас уже отменили
         val wait: suspend (Int) -> Boolean = { sec ->
             var left = sec
@@ -184,16 +188,16 @@ class DzVpnService : VpnService() {
             AppState.message.value = ""
             commands.get() == commandNo && searches.get() == searchNo
         }
-        var first = Tester.checkPatient(PORT, ips, waits, wait)
+        var first = Tester.checkPatient(d.port, ips, waits, wait)
         if (commands.get() != commandNo) return@runBlocking null
         if (!good(first)) { // случайный сбой бывает — перепроверяем на свежих адресах
-            ips = Tester.resolve(PORT, route)
-            first = Tester.checkPatient(PORT, ips, waits, wait)
+            ips = Tester.resolve(d.port, route)
+            first = Tester.checkPatient(d.port, ips, waits, wait)
         }
         if (first.ok == 0 && !first.ipBlocked) {
             // Ничего не открылось: сначала убедимся, что сам движок пропускает трафик (без хитростей)
             if (d.start("", allowUdp = true, dnsFakeTtl = route.fakeTtl, onCrash = onCrash)
-                && Tester.engineCheck(PORT) == Tester.Engine.BROKEN
+                && Tester.engineCheck(d.port) == Tester.Engine.BROKEN
             ) {
                 AppState.problem.value = "Движок не работает на этом устройстве. Выключи обход и пришли нам лог: «Лог» → «Отправить лог»"
                 return@runBlocking route
@@ -217,10 +221,15 @@ class DzVpnService : VpnService() {
             if (!ByeDpi.supported(s)) continue
             AppState.message.value = "YouTube не ответил, пробую другой вариант: ${i + 1} из ${others.size}"
             if (!d.start(s, allowUdp = true, dnsFakeTtl = route.fakeTtl, onCrash = onCrash)) continue
-            val r = Tester.checkPatient(PORT, ips, waits, wait)
+            val r = Tester.checkPatient(d.port, ips, waits, wait)
             AppLog.add(TAG, "вариант ${i + 1}/${others.size}: ${r.ok}/${r.total}, видео ${r.videoOk} :: $s")
             if (r.score > best.second.score) best = s to r
             if (good(r)) break
+            blockedInRow = if (r.ipBlocked) blockedInRow + 1 else 0
+            if (StrategySelectionPolicy.addressesClosed(blockedInRow, waits.get())) {
+                AppLog.add(TAG, "адреса YouTube не отвечают совсем, останавливаю перебор")
+                break
+            }
         }
         if (commands.get() != commandNo) return@runBlocking null
         AppState.message.value = ""
@@ -369,7 +378,7 @@ class DzVpnService : VpnService() {
         val launchable = launcherIntents.flatMap { intent ->
             packageManager.queryIntentActivities(intent, 0).mapNotNull { it.activityInfo?.packageName }
         }.distinct()
-        val markers = listOf("youtube", "smarttube", "revanced", "rvx", "ютуб")
+        val markers = listOf("youtube", "smarttube", "revanced", "rvx", "meetube", "ютуб")
         val detected = launchable.filter { pkg ->
             val label = runCatching {
                 packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString()
@@ -380,11 +389,11 @@ class DzVpnService : VpnService() {
         return (YOUTUBE_APPS + detected + if (BuildConfig.DEBUG) DEBUG_APPS else emptyList()).distinct()
     }
 
-    private fun tunnelConfig() = """
+    private fun tunnelConfig(port: Int) = """
         tunnel:
           mtu: $MTU
         socks5:
-          port: $PORT
+          port: $port
           address: 127.0.0.1
           udp: 'udp'
         misc:

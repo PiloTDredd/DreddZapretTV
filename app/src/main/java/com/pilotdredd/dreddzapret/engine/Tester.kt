@@ -13,6 +13,7 @@ import java.net.Proxy
 import java.net.Socket
 import java.net.SocketException
 import java.util.concurrent.atomic.AtomicInteger
+import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
 
@@ -147,6 +148,31 @@ object Tester {
         emptyList()
     }
 
+    /** Умеет ли системный TLS версию 1.3. Смотрим на неё, а не на номер Android: у приставок он бывает ненастоящим. */
+    private val nativeTls13: Boolean by lazy {
+        val ok = try {
+            "TLSv1.3" in SSLContext.getDefault().defaultSSLParameters.protocols
+        } catch (_: Exception) { false }
+        AppLog.add("tester", if (ok) "проверка: системный TLS 1.3" else "проверка: свой TLS 1.3, система умеет только 1.2")
+        ok
+    }
+
+    /** Проверка адреса тем TLS, с которым ходят современные клиенты. Описание ответа или null. */
+    private fun probe(host: String, ip: InetAddress, proxy: Proxy, onConnFail: () -> Unit): String? {
+        if (nativeTls13) return request(host, ip, proxy, onConnFail = onConnFail)?.substringBefore("\r\n")
+        return try {
+            Socket(proxy).use { s ->
+                s.connect(InetSocketAddress(ip, 443), TIMEOUT)
+                s.soTimeout = TIMEOUT
+                TlsProbe.handshake(s, host)
+            }
+        } catch (e: Exception) {
+            if (e is SocketException && e.message.orEmpty().startsWith("SOCKS")) onConnFail()
+            AppLog.add("tester", "$host@${ip.hostAddress}: ${e.javaClass.simpleName} ${e.message}")
+            null
+        }
+    }
+
     /** Один HTTPS-запрос к конкретному IP с нужным SNI; возвращает начало ответа или null. */
     fun request(
         host: String, ip: InetAddress, proxy: Proxy, path: String = "/", method: String = "HEAD",
@@ -205,8 +231,8 @@ object Tester {
         fun one(ip: InetAddress): Boolean {
             val t0 = System.currentTimeMillis()
             attempts.incrementAndGet()
-            val r = request(host, ip, proxy, onConnFail = { connFails.incrementAndGet() }) ?: return false
-            AppLog.add("tester", "$host@${ip.hostAddress}: OK ${r.substringBefore("\r\n")} ${System.currentTimeMillis() - t0}ms")
+            val r = probe(host, ip, proxy) { connFails.incrementAndGet() } ?: return false
+            AppLog.add("tester", "$host@${ip.hostAddress}: OK $r ${System.currentTimeMillis() - t0}ms")
             return true
         }
         if (ips.isEmpty()) return@coroutineScope false
@@ -241,6 +267,7 @@ object Tester {
     suspend fun check(socksPort: Int?, ui: Map<String, List<InetAddress>>? = null): Result = withContext(Dispatchers.IO) {
         val proxy = socksPort?.let { Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", it)) }
             ?: Proxy.NO_PROXY
+        if (socksPort != null) dnsPort = socksPort
         val alive = aliveIps(ui.orEmpty())
         // Сначала дожидаемся ответа Google и узнаём реальный кэш провайдера. Иначе снимок
         // node оставался null, пока фоновый discovery шёл параллельно, и тест принимал
@@ -290,6 +317,41 @@ object Tester {
         return r
     }
 
+    /**
+     * Только для лога: не обрывается ли поток после первых килобайт. Обычная проверка видит лишь начало ответа,
+     * а при таком обрыве меню грузится, а видео стоит. На выбор варианта не влияет: ответы сервера
+     * на такие запросы на реальных сетях ещё не изучены.
+     */
+    fun logStream(socksPort: Int) {
+        val (host, ips) = localNode ?: return
+        if (!nativeTls13) return
+        val proxy = Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", socksPort))
+        var total = 0
+        val end = try {
+            Socket(proxy).use { raw ->
+                raw.connect(InetSocketAddress(ips.first(), 443), TIMEOUT)
+                raw.soTimeout = TIMEOUT
+                ((SSLSocketFactory.getDefault() as SSLSocketFactory).createSocket(raw, host, 443, true) as SSLSocket).use { s ->
+                    val get = "GET / HTTP/1.1\r\nHost: $host\r\nUser-Agent: DreddZapret\r\nConnection: "
+                    s.outputStream.write(("${get}keep-alive\r\n\r\n".repeat(STREAM_REQUESTS - 1) + "${get}close\r\n\r\n").toByteArray())
+                    s.outputStream.flush()
+                    val buf = ByteArray(8192)
+                    while (total < STREAM_LIMIT) {
+                        val n = s.inputStream.read(buf)
+                        if (n < 0) break
+                        total += n
+                    }
+                    if (total < STREAM_LIMIT) "сервер закрыл соединение" else "без обрыва"
+                }
+            }
+        } catch (e: Exception) {
+            "остановился: ${e.javaClass.simpleName}"
+        }
+        AppLog.add("tester", "поток с $host: ${total / 1024} КБ, $end")
+    }
+
+    private const val STREAM_REQUESTS = 40
+    private const val STREAM_LIMIT = 48 * 1024
     private const val BLOCK_WAIT_S = 30
     /** Больше пауз за один подбор не делаем: иначе он растянется на полчаса. */
     const val MAX_WAITS = 3
