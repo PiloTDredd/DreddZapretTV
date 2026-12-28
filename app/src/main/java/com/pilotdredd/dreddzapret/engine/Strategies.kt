@@ -8,6 +8,10 @@ object Strategies {
     val list: List<String> = listOf(
         // Проверены на МГТС (12.12.2026): пробивают видео (кэш Google у провайдера)
         "-d9+s -q20+s -s25+s -t5 -a1 -At,r,s,c -r1+s -a1",
+        // Чаще всего давали видео 4/4 в логах пользователей (декабрь 2026): Билайн, МТС и другие
+        "-d1 -s1+s -d2+s -s3+s -d6+s -s12+s -d14+s -s20+s -d24+s -s30+s -a1",
+        "-d1 -s4 -d8 -s1+s -d5+s -s10+s -d20+s -a1",
+        "-d1 -d3+s -s6+s -d9+s -s20+s -d25+s -s30+s -a1",
         "-d1 -s1+s -s3+s -s6+s -s9+s -s12+s -s15+s -s20+s -s30+s -a1",
         "-o2 -d6+s -q5+hm -a1",
         "-d1 -s1+s -d3+s -s6+s -d9+s -s12+s -d15+s -s20+s -d25+s -s30+s -d35+s",
@@ -30,15 +34,12 @@ object Strategies {
         "-q2 -s4 -s3+s -r3+s -s5+s -s6+s -s7+s -s9+s -Mh,d,r -a1 -At,r,s,c -s2+s -r2+s -d4+s -d5+s -s6+s -s7+s -d8+s -a1",
         "-d1+s -s50+s -a1 -At,r,s,c -f20 -r2+s -a1 -At,r,s,c -d2 -s1+s -s5+s -s10+s -s15+s -s25+s -s35+s -s50+s -s60+s -a1",
         "-d1 -q2 -a1 -At,r,s,c -s5 -o1+s -d3+s -s6+s -d9+s -s12+s -d15+s -s20+s -d25+s -s30+s -d35+s -a1",
-        "-d1 -d3+s -s6+s -d9+s -s20+s -d25+s -s30+s -a1",
         "-q1+s -o5+s -s14+s -s29+s -s30+s -f-1 -S -a1",
-        "-d1 -s4 -d8 -s1+s -d5+s -s10+s -d20+s -a1",
         "-s4+s -r9+s -a1",
         "-q1 -r25+s -a1",
         // Дробление и перестановка — работают у многих провайдеров
         "-o1 -At,r,s -d1",
         "-s1+s -d3+s",
-        "-d1 -s1+s -d2+s -s3+s -d6+s -s12+s -d14+s -s20+s -d24+s -s30+s -a1",
         "-o1 -d1 -s5+s -s10+s -s15+s -s20+s -r1+s",
         "-d1",
         "-d1+s",

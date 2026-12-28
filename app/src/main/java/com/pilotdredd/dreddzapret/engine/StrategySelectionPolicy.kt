@@ -10,7 +10,17 @@ internal object StrategySelectionPolicy {
 
     /** Закончить подбор на этом варианте. extraTries — сколько вариантов уже попробовали сверх первого подходящего. */
     fun stopSearch(result: Tester.Result, extraTries: Int): Boolean =
-        enoughForSearch(result) && (result.localOk != false || extraTries >= LOCAL_CACHE_TRIES)
+        result.addressLimited ||
+            (enoughForSearch(result) && (result.localOk != false || extraTries >= LOCAL_CACHE_TRIES))
+
+    /** Вариант стоит сохранить: YouTube открылся или мешают только адреса, на которые вариант не влияет. */
+    fun worthKeeping(result: Tester.Result): Boolean = result.usable || result.addressLimited
+
+    /** Что пробовать по кнопке «Видео не идёт»: по кругу после текущего, без уже отвергнутых. */
+    fun nextCandidates(all: List<String>, current: String, rejected: Set<String>): List<String> {
+        val i = all.indexOf(current)
+        return (all.drop(i + 1) + all.take(i + 1)).filter { it != current && it !in rejected }
+    }
 
     /**
      * Адреса закрыты целиком: соединения не устанавливаются ни с одним вариантом, хотя мы уже ждали.
@@ -20,7 +30,7 @@ internal object StrategySelectionPolicy {
         blockedInRow >= 3 && waits >= Tester.MAX_WAITS
 
     fun persistedStrategy(current: String, candidate: String, result: Tester.Result): String =
-        if (result.usable) candidate else current
+        if (worthKeeping(result)) candidate else current
 
     /** A completed failed scan should not be repeated automatically on the immediately following enable. */
     fun skipImmediateRetry(searchCompleted: Boolean, result: Tester.Result?): Boolean =

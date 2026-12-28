@@ -7,7 +7,7 @@ import java.util.Locale
 
 /** Короткий журнал в памяти для экрана «Лог». Сам никуда не отправляется: только по кнопке «Отправить лог». */
 object AppLog {
-    private const val MAX = 400
+    private const val MAX = 1500
     private val lines = ArrayDeque<String>()
     private val time = SimpleDateFormat("HH:mm:ss", Locale.US)
 

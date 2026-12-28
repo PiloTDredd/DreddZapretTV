@@ -76,6 +76,7 @@ class MainActivity : ComponentActivity() {
                 ),
                 onToggle = { toggle() },
                 onPick = { autopick(enableAfter = false) },
+                onNoVideo = { if (!picking.value) { pickText.value = ""; DzVpnService.nextStrategy(this) } },
                 onDonateLink = { openDonate() },
                 onUpdate = { startUpdate() },
                 onSettings = { openTelegram() },
@@ -157,6 +158,7 @@ class MainActivity : ComponentActivity() {
         picking.value = true
         AppState.message.value = ""
         AppState.allTried = false
+        AppState.videoRejected.clear()
         DzVpnService.cancelSearch()
         lifecycleScope.launch {
             val ctx: Context = this@MainActivity
@@ -202,9 +204,12 @@ class MainActivity : ComponentActivity() {
                 if (!ByeDpi.supported(s)) { AppLog.add("pick", "${i + 1}/${all.size}: пропускаю, нужен -S :: $s"); continue }
                 pickText.value = "Пробую вариант ${i + 1} из ${all.size}…"
                 pickProgress.value = (i + 1f) / (all.size + 1f)
-                val started = withContext(Dispatchers.IO) { dpi.start(s) }
+                val started = withContext(Dispatchers.IO) {
+                    // UDP нужен для DNS: без него проверка не узнает, с какого видеосервера пойдёт видео
+                    dpi.start(s, allowUdp = true, dnsFakeTtl = route.fakeTtl)
+                }
                 if (!started) { AppLog.add("pick", "${i + 1}/${all.size}: движок не запустился"); continue }
-                val r = Tester.checkPatient(dpi.port, ips, waits) { sec ->
+                val r = Tester.checkPatient(dpi.port, ips, waits, fast = true) { sec ->
                     for (left in sec downTo 1) {
                         pickText.value = "${ProbeDiagnostics.retryMessage(left)} (вариант ${i + 1} из ${all.size})"
                         delay(1000)
@@ -223,6 +228,13 @@ class MainActivity : ComponentActivity() {
                     break
                 }
             }
+            // Быстрый отсев отбросил всё: одна полная проверка, чтобы в логе и сообщении было, что именно не открывается
+            if (best != null && best.second.ok == 0 && !best.second.ipBlocked) {
+                pickText.value = "Проверяю, что не открывается…"
+                val saved = AppState.strategy(ctx)
+                if (withContext(Dispatchers.IO) { dpi.start(saved, allowUdp = true, dnsFakeTtl = route.fakeTtl) }) best = saved to Tester.check(dpi.port, ips)
+                withContext(Dispatchers.IO) { dpi.stop() }
+            }
             picking.value = false
             val b = best
             if (b == null || b.second.ok == 0) {
@@ -238,7 +250,7 @@ class MainActivity : ComponentActivity() {
             // instead of persisting the best failing candidate from this scan.
             val persisted = StrategySelectionPolicy.persistedStrategy(AppState.strategy(ctx), b.first, b.second)
             if (persisted != AppState.strategy(ctx)) AppState.setStrategy(ctx, persisted)
-            if (b.second.usable) NetworkProfiles.remember(ctx, NetworkProfiles.transport(ctx), b.first)
+            if (StrategySelectionPolicy.worthKeeping(b.second)) NetworkProfiles.remember(ctx, NetworkProfiles.transport(ctx), b.first)
             AppState.allTried = StrategySelectionPolicy.skipImmediateRetry(searchCompleted = true, result = b.second)
             pickText.value = ProbeDiagnostics.warning(b.second).ifEmpty {
                 if (StrategySelectionPolicy.enoughForSearch(b.second)) "Проверка соединения пройдена — проверь видео ✅"

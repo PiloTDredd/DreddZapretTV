@@ -66,6 +66,15 @@ class StrategySelectionPolicyTest {
     }
 
     @Test
+    fun noVideoButtonGoesRoundTheListWithoutRejected() {
+        val all = listOf("a", "b", "c", "d")
+        assertEquals(listOf("c", "d", "a"), StrategySelectionPolicy.nextCandidates(all, "b", setOf("b")))
+        assertEquals(listOf("d", "a"), StrategySelectionPolicy.nextCandidates(all, "c", setOf("b", "c")))
+        assertEquals(all, StrategySelectionPolicy.nextCandidates(all, "старый вариант", emptySet()))
+        assertEquals(emptyList<String>(), StrategySelectionPolicy.nextCandidates(all, "a", all.toSet()))
+    }
+
+    @Test
     fun closedAddressesStopSearchOnlyAfterWaiting() {
         assertFalse(StrategySelectionPolicy.addressesClosed(blockedInRow = 3, waits = 0))
         assertFalse(StrategySelectionPolicy.addressesClosed(blockedInRow = 2, waits = Tester.MAX_WAITS))

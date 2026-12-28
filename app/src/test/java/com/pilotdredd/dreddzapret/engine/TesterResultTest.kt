@@ -1,8 +1,10 @@
 package com.pilotdredd.dreddzapret.engine
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.net.InetAddress
 
 class TesterResultTest {
     @Test
@@ -29,6 +31,52 @@ class TesterResultTest {
         )
 
         assertFalse(result.usable)
+    }
+
+    /** Билайн, Тула: видео 4/4, а адреса www.youtube.com не принимают TCP. */
+    private val beeline = Tester.Result(
+        ok = 7, total = 8, failed = listOf("www.youtube.com"), videoOk = 4, unreachable = listOf("www.youtube.com"),
+    )
+
+    @Test
+    fun deadAddressesDoNotDiscardWorkingStrategy() {
+        assertFalse(beeline.usable)
+        assertTrue(beeline.addressLimited)
+        assertTrue(StrategySelectionPolicy.stopSearch(beeline, extraTries = 0))
+        assertEquals("new", StrategySelectionPolicy.persistedStrategy("old", "new", beeline))
+        assertEquals(ProbeDiagnostics.ADDRESS_FAILURE, ProbeDiagnostics.warning(beeline))
+    }
+
+    @Test
+    fun filteredHostOrDeadVideoIsNotBlamedOnAddresses() {
+        assertFalse(beeline.copy(unreachable = emptyList()).addressLimited)
+        assertFalse(beeline.copy(videoOk = 0).addressLimited)
+        assertFalse(beeline.copy(failed = listOf("www.youtube.com", "i.ytimg.com")).addressLimited)
+        val core = listOf("www.youtube.com", "youtubei.googleapis.com")
+        assertFalse(beeline.copy(failed = core, unreachable = core).addressLimited)
+    }
+
+    @Test
+    fun quickRejectOnlyWhenStrategyIsToBlame() {
+        assertTrue(Tester.rejectQuickly(answered = 0, connFails = 0))
+        assertFalse(Tester.rejectQuickly(answered = 1, connFails = 0))
+        assertFalse(Tester.rejectQuickly(answered = 0, connFails = 1))
+    }
+
+    @Test
+    fun strategyListHasNoDuplicatesAndStartsWithDefault() {
+        assertEquals(36, Strategies.list.distinct().size)
+        assertEquals(36, Strategies.list.size)
+        assertEquals(Strategies.DEFAULT, Strategies.list.first())
+    }
+
+    @Test
+    fun answeringAddressesGoFirst() {
+        val ips = (150..157).map { InetAddress.getByName("142.251.$it.4") }
+        assertEquals(ips, Tester.addressOrder(ips, emptySet()))
+        assertEquals(ips[3], Tester.addressOrder(ips, ips.take(3).toSet()).first())
+        assertEquals(8, Tester.addressOrder(ips, ips.take(3).toSet()).size)
+        assertEquals(ips.take(3), Tester.addressOrder(ips, ips.toSet()))
     }
 
     @Test

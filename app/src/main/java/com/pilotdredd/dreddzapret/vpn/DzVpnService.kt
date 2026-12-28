@@ -50,7 +50,7 @@ class DzVpnService : VpnService() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         // «Выключить» и перезапуск прерывают перебор вариантов: он может идти минуты
-        if (intent?.action == ACTION_STOP || intent?.action == ACTION_RESTART) commands.incrementAndGet()
+        if (intent?.action in listOf(ACTION_STOP, ACTION_RESTART, ACTION_NEXT)) commands.incrementAndGet()
         val no = commands.get()
         val searchNo = searches.get()
         when (intent?.action) {
@@ -72,6 +72,11 @@ class DzVpnService : VpnService() {
                 startForegroundCompat()
                 worker.execute { teardown(); startAll(startId, no, searchNo) }
             }
+            ACTION_NEXT -> {
+                networkSwitchAllowed = false
+                startForegroundCompat()
+                worker.execute { teardown(); startAll(startId, no, searchNo, next = true) }
+            }
             else -> {
                 // Уведомление нужно показать сразу (требование Android к foreground-сервису)
                 startForegroundCompat()
@@ -81,7 +86,7 @@ class DzVpnService : VpnService() {
         return START_STICKY
     }
 
-    private fun startAll(startId: Int, commandNo: Int, searchNo: Int) {
+    private fun startAll(startId: Int, commandNo: Int, searchNo: Int, next: Boolean = false) {
         if (tun != null) return
         // Предыдущий «стоп» в очереди мог снять уведомление — ставим снова
         startForegroundCompat()
@@ -89,7 +94,7 @@ class DzVpnService : VpnService() {
         AppState.message.value = ""
         AppState.problem.value = ""
         try {
-            val route = startEngine(commandNo, searchNo) ?: return // дальше сработает следующая команда
+            val route = startEngine(commandNo, searchNo, next) ?: return // дальше сработает следующая команда
 
             val b = Builder()
                 .setSession("DreddZapret TV")
@@ -149,7 +154,7 @@ class DzVpnService : VpnService() {
      * Запускает движок с сохранённой стратегией и проверяет, отвечает ли YouTube. Если нет — сам перебирает
      * остальные варианты. null — за это время нажали «Выключить» или перезапуск.
      */
-    private fun startEngine(commandNo: Int, searchNo: Int): Route? = runBlocking {
+    private fun startEngine(commandNo: Int, searchNo: Int, next: Boolean): Route? = runBlocking {
         val ctx = this@DzVpnService
         val d = ByeDpi(ctx, PORT)
         dpi?.stop()
@@ -188,11 +193,47 @@ class DzVpnService : VpnService() {
             AppState.message.value = ""
             commands.get() == commandNo && searches.get() == searchNo
         }
-        var first = Tester.checkPatient(d.port, ips, waits, wait)
+        if (next) {
+            AppState.videoRejected += saved
+            AppLog.add(TAG, "человек сообщил: видео не идёт :: $saved")
+            val candidates = StrategySelectionPolicy.nextCandidates(Strategies.list, saved, AppState.videoRejected)
+                .filter(ByeDpi::supported)
+            var found: Pair<String, Tester.Result>? = null
+            var extraTries = 0
+            for ((i, s) in candidates.withIndex()) {
+                if (commands.get() != commandNo) return@runBlocking null
+                AppState.message.value = "Ищу другой вариант для видео: ${i + 1} из ${candidates.size}"
+                if (!d.start(s, allowUdp = true, dnsFakeTtl = route.fakeTtl, onCrash = onCrash)) continue
+                val r = Tester.checkPatient(d.port, ips, waits, fast = true, wait = wait)
+                AppLog.add(TAG, "видео не идёт, вариант ${i + 1}/${candidates.size}: ${r.ok}/${r.total}, видео ${r.videoOk} :: $s")
+                if (StrategySelectionPolicy.worthKeeping(r) && r.score > (found?.second?.score ?: -1)) found = s to r
+                if (StrategySelectionPolicy.stopSearch(r, extraTries)) break
+                // Подходящий уже есть, но видеосервер человека с ним молчит: ищем лучше, но недолго
+                if (found != null && ++extraTries > StrategySelectionPolicy.LOCAL_CACHE_TRIES) break
+                blockedInRow = if (r.ipBlocked) blockedInRow + 1 else 0
+                if (StrategySelectionPolicy.addressesClosed(blockedInRow, waits.get())) break
+            }
+            if (commands.get() != commandNo) return@runBlocking null
+            val chosen = found?.first ?: saved
+            if (!d.start(chosen, allowUdp = true, dnsFakeTtl = route.fakeTtl, onCrash = onCrash)) error("движок не запустился")
+            if (found != null) {
+                AppState.setStrategy(ctx, chosen)
+                NetworkProfiles.remember(ctx, transport, chosen)
+                AppState.problem.value = ProbeDiagnostics.warning(found.second)
+                AppState.message.value = "Включил другой вариант — открой видео ещё раз. Не идёт — нажми «Видео не идёт» снова"
+            } else {
+                // Круг закончился: в следующий раз начинаем заново — сеть могла измениться
+                AppState.videoRejected.clear()
+                AppState.message.value = ""
+                AppState.problem.value = "Другие варианты не подошли, вернул прежний. Пришли нам лог: «Лог» → «Отправить лог»"
+            }
+            return@runBlocking route
+        }
+        var first = Tester.checkPatient(d.port, ips, waits, wait = wait)
         if (commands.get() != commandNo) return@runBlocking null
         if (!good(first)) { // случайный сбой бывает — перепроверяем на свежих адресах
             ips = Tester.resolve(d.port, route)
-            first = Tester.checkPatient(d.port, ips, waits, wait)
+            first = Tester.checkPatient(d.port, ips, waits, wait = wait)
         }
         if (first.ok == 0 && !first.ipBlocked) {
             // Ничего не открылось: сначала убедимся, что сам движок пропускает трафик (без хитростей)
@@ -204,10 +245,10 @@ class DzVpnService : VpnService() {
             }
             if (!d.start(saved, allowUdp = true, dnsFakeTtl = route.fakeTtl, onCrash = onCrash)) error("движок не запустился")
         }
-        if (good(first)) {
+        if (good(first) || first.addressLimited) {
             NetworkProfiles.remember(ctx, transport, saved)
             AppState.problem.value = ProbeDiagnostics.warning(first)
-            AppLog.add(TAG, "Основные проверки YouTube пройдены; воспроизведение не проверялось")
+            if (good(first)) AppLog.add(TAG, "Основные проверки YouTube пройдены; воспроизведение не проверялось")
             if (AppState.problem.value.isNotEmpty()) AppLog.add(TAG, AppState.problem.value)
             return@runBlocking route
         }
@@ -221,10 +262,10 @@ class DzVpnService : VpnService() {
             if (!ByeDpi.supported(s)) continue
             AppState.message.value = "YouTube не ответил, пробую другой вариант: ${i + 1} из ${others.size}"
             if (!d.start(s, allowUdp = true, dnsFakeTtl = route.fakeTtl, onCrash = onCrash)) continue
-            val r = Tester.checkPatient(d.port, ips, waits, wait)
+            val r = Tester.checkPatient(d.port, ips, waits, fast = true, wait = wait)
             AppLog.add(TAG, "вариант ${i + 1}/${others.size}: ${r.ok}/${r.total}, видео ${r.videoOk} :: $s")
             if (r.score > best.second.score) best = s to r
-            if (good(r)) break
+            if (good(r) || r.addressLimited) break
             blockedInRow = if (r.ipBlocked) blockedInRow + 1 else 0
             if (StrategySelectionPolicy.addressesClosed(blockedInRow, waits.get())) {
                 AppLog.add(TAG, "адреса YouTube не отвечают совсем, останавливаю перебор")
@@ -235,8 +276,8 @@ class DzVpnService : VpnService() {
         AppState.message.value = ""
         val (strategy, result) = best
         if (!d.start(strategy, allowUdp = true, dnsFakeTtl = route.fakeTtl, onCrash = onCrash)) error("движок не запустился")
-        if (searches.get() == searchNo && strategy != saved && result.usable) AppState.setStrategy(ctx, strategy)
-        if (result.usable) NetworkProfiles.remember(ctx, transport, strategy)
+        if (searches.get() == searchNo && strategy != saved && StrategySelectionPolicy.worthKeeping(result)) AppState.setStrategy(ctx, strategy)
+        if (StrategySelectionPolicy.worthKeeping(result)) NetworkProfiles.remember(ctx, transport, strategy)
         AppState.problem.value = ProbeDiagnostics.warning(result).ifEmpty {
             if (!result.usable) "YouTube не отвечает ни с одним вариантом. Пришли нам лог: «Лог» → «Отправить лог»" else ""
         }
@@ -431,6 +472,7 @@ class DzVpnService : VpnService() {
         const val TAG = "dzvpn"
         const val ACTION_STOP = "com.pilotdredd.dreddzapret.STOP"
         const val ACTION_RESTART = "com.pilotdredd.dreddzapret.RESTART"
+        const val ACTION_NEXT = "com.pilotdredd.dreddzapret.NEXT"
         const val PORT = 10800
         const val MTU = 8500
         /** Если не грузятся только превью, дольше этого не ищем. */
@@ -471,6 +513,10 @@ class DzVpnService : VpnService() {
 
         fun restart(ctx: Context) =
             launch(ctx, Intent(ctx, DzVpnService::class.java).setAction(ACTION_RESTART))
+
+        /** «Видео не идёт»: текущий вариант отвергнут, включить следующий рабочий. */
+        fun nextStrategy(ctx: Context) =
+            launch(ctx, Intent(ctx, DzVpnService::class.java).setAction(ACTION_NEXT))
 
         private fun launch(ctx: Context, i: Intent) {
             if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(i) else ctx.startService(i)

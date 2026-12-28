@@ -12,6 +12,8 @@ import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.Socket
 import java.net.SocketException
+import java.net.SocketTimeoutException
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
@@ -47,6 +49,8 @@ object Tester {
         val attempts: Int = 0, val connFails: Int = 0,
         /** Видеосервер, с которого YouTube реально отдаёт видео этому человеку: null — пока не узнали. */
         val localOk: Boolean? = null,
+        /** Не прошли, потому что ни один адрес не принял даже TCP-соединение: вариант обхода тут ни при чём. */
+        val unreachable: List<String> = emptyList(),
     ) {
         val allOk get() = ok == total
         /** Сайт и API открываются. */
@@ -58,6 +62,10 @@ object Tester {
          * Проверка вычисленного локального кэша полезна для диагностики, но отдельный отказ
          * этого адреса не должен блокировать рабочую стратегию: Google может выдать другой узел. */
         val usable get() = coreOk && videoOk > 0
+        /** Сам вариант рабочий (видео и часть сайта/API открылись), мешают только неотвечающие адреса.
+         * Другой вариант их не откроет: стратегия действует уже после TCP-соединения. */
+        val addressLimited get() = !coreOk && videoOk > 0 && CORE.any { it !in failed } &&
+            UI_HOSTS.all { it !in failed || it in unreachable }
         /** Сначала — чтобы YouTube работал, потом превью, потом число видеосерверов, потом остальное. */
         val score get() = (if (usable) 1000 else 0) + (if (imagesOk) 500 else 0) + (if (localOk == true) 300 else 0) + videoOk * 100 + ok
     }
@@ -98,7 +106,10 @@ object Tester {
     /** Для отладки с ПК: задать адреса вручную (например, кэш Google у провайдера). */
     @Volatile var forcedIps: List<InetAddress> = emptyList()
 
-    fun reset() { aliveIps = null; localNode = null; nodeTries = 0 }
+    /** Адреса, не принявшие TCP-соединение: в следующих проверках пробуем их последними. */
+    private val deadIps: MutableSet<InetAddress> = ConcurrentHashMap.newKeySet()
+
+    fun reset() { deadIps.clear(); aliveIps = null; localNode = null; nodeTries = 0 }
 
     /**
      * Свой видеосервер пользователя: YouTube отдаёт видео с ближайшего кэша Google, часто прямо у провайдера
@@ -160,18 +171,24 @@ object Tester {
     /** Проверка адреса тем TLS, с которым ходят современные клиенты. Описание ответа или null. */
     private fun probe(host: String, ip: InetAddress, proxy: Proxy, onConnFail: () -> Unit): String? {
         if (nativeTls13) return request(host, ip, proxy, onConnFail = onConnFail)?.substringBefore("\r\n")
+        var connected = false
         return try {
             Socket(proxy).use { s ->
                 s.connect(InetSocketAddress(ip, 443), TIMEOUT)
+                connected = true
                 s.soTimeout = TIMEOUT
                 TlsProbe.handshake(s, host)
             }
         } catch (e: Exception) {
-            if (e is SocketException && e.message.orEmpty().startsWith("SOCKS")) onConnFail()
+            if (!connected && isConnFail(e)) onConnFail()
             AppLog.add("tester", "$host@${ip.hostAddress}: ${e.javaClass.simpleName} ${e.message}")
             null
         }
     }
+
+    /** byedpi отвечает «SOCKS: Host unreachable», когда сам не смог соединиться с адресом, или молчит до таймаута. */
+    internal fun isConnFail(e: Exception) =
+        e is SocketTimeoutException || (e is SocketException && e.message.orEmpty().startsWith("SOCKS"))
 
     /** Один HTTPS-запрос к конкретному IP с нужным SNI; возвращает начало ответа или null. */
     fun request(
@@ -179,9 +196,11 @@ object Tester {
         onConnFail: (() -> Unit)? = null,
     ): String? {
         var raw: Socket? = null
+        var connected = false
         return try {
             raw = Socket(proxy)
             raw.connect(InetSocketAddress(ip, 443), TIMEOUT)
+            connected = true
             raw.soTimeout = TIMEOUT
             val ssl = (SSLSocketFactory.getDefault() as SSLSocketFactory)
                 .createSocket(raw, host, 443, true) as SSLSocket
@@ -203,8 +222,7 @@ object Tester {
                 sb.toString().takeIf { it.startsWith("HTTP/") }
             }
         } catch (e: Exception) {
-            // byedpi отвечает «SOCKS: Host unreachable», когда сам не смог соединиться с адресом
-            if (e is SocketException && e.message.orEmpty().startsWith("SOCKS")) onConnFail?.invoke()
+            if (!connected && isConnFail(e)) onConnFail?.invoke()
             AppLog.add("tester", "$host@${ip.hostAddress}: ${e.javaClass.simpleName} ${e.message}")
             null
         } finally {
@@ -226,28 +244,52 @@ object Tester {
     }
 
     private suspend fun checkHost(
-        host: String, ips: List<InetAddress>, proxy: Proxy, attempts: AtomicInteger, connFails: AtomicInteger,
+        host: String, all: List<InetAddress>, proxy: Proxy, attempts: AtomicInteger, connFails: AtomicInteger,
+        unreachable: MutableSet<String>,
     ): Boolean = coroutineScope {
+        val ips = addressOrder(all, deadIps)
+        val hostConnFails = AtomicInteger()
+        val hostAttempts = AtomicInteger()
         fun one(ip: InetAddress): Boolean {
             val t0 = System.currentTimeMillis()
             attempts.incrementAndGet()
-            val r = probe(host, ip, proxy) { connFails.incrementAndGet() } ?: return false
+            hostAttempts.incrementAndGet()
+            val r = probe(host, ip, proxy) {
+                connFails.incrementAndGet(); hostConnFails.incrementAndGet(); deadIps += ip
+            } ?: return false
+            deadIps -= ip
             AppLog.add("tester", "$host@${ip.hostAddress}: OK $r ${System.currentTimeMillis() - t0}ms")
             return true
         }
         if (ips.isEmpty()) return@coroutineScope false
         if (one(ips.first())) return@coroutineScope true
         // Первый адрес не ответил — остальные сразу, чтобы нерабочий вариант не тянулся по 16 секунд
-        ips.drop(1).map { async(Dispatchers.IO) { one(it) } }.awaitAll().any { it }
+        suspend fun any(list: List<InetAddress>) = list.map { async(Dispatchers.IO) { one(it) } }.awaitAll().any { it }
+        fun onlyConnFails() = hostConnFails.get() == hostAttempts.get()
+        if (any(ips.drop(1).take(FIRST_IPS - 1))) return@coroutineScope true
+        // Не соединился ни один — дело в адресах, а не в варианте. DNS даёт YouTube и остальные, пробуем их
+        if (onlyConnFails() && any(ips.drop(FIRST_IPS))) return@coroutineScope true
+        if (onlyConnFails()) unreachable += host
+        false
     }
+
+    /** Сначала адреса, которые отвечали. Если не отвечает ни один, весь список на каждом варианте не повторяем. */
+    internal fun addressOrder(all: List<InetAddress>, dead: Set<InetAddress>): List<InetAddress> =
+        if (all.all { it in dead }) all.take(FIRST_IPS) else all.sortedBy { it in dead }
+
+    /** Столько адресов пробуем всегда; остальные — только если к этим нет даже TCP-соединения. */
+    private const val FIRST_IPS = 3
+    private const val MAX_IPS = 8
 
     /** Адреса сайта, API и превью от того же DNS, который получит YouTube внутри VPN. */
     suspend fun resolve(socksPort: Int, route: Route): Map<String, List<InetAddress>> = coroutineScope {
         dnsPort = socksPort
         dnsServer = route.dns.first()
         UI_HOSTS.map { h ->
-            async(Dispatchers.IO) { h to DnsProbe.query(socksPort, route.dns.first(), h).take(3) }
-        }.awaitAll().toMap()
+            async(Dispatchers.IO) { h to DnsProbe.query(socksPort, route.dns.first(), h).take(MAX_IPS) }
+        }.awaitAll().toMap().also { m ->
+            m.forEach { (h, ips) -> AppLog.add("tester", "адреса $h: ${ips.joinToString { it.hostAddress ?: "" }.ifEmpty { "нет" }}") }
+        }
     }
 
     /** Есть ли вообще связь с Google. Если нет — перебирать варианты бессмысленно. */
@@ -257,18 +299,20 @@ object Tester {
 
     private suspend fun aliveIps(ui: Map<String, List<InetAddress>>): List<InetAddress> =
         forcedIps.ifEmpty {
-            aliveIps ?: findAliveIps(ui.values.flatten()).also { if (it.isNotEmpty()) aliveIps = it }
+            aliveIps ?: findAliveIps(ui.values.flatMap { it.take(FIRST_IPS) }).also { if (it.isNotEmpty()) aliveIps = it }
         }
 
     /**
      * socksPort = null — проверка напрямую, без обхода.
      * ui — адреса от [resolve]; без них берём адреса от системного DNS.
+     * fast — для перебора: вариант, с которым не отвечают видеосерверы, бросаем сразу, без остальных проверок.
      */
-    suspend fun check(socksPort: Int?, ui: Map<String, List<InetAddress>>? = null): Result = withContext(Dispatchers.IO) {
+    suspend fun check(socksPort: Int?, ui: Map<String, List<InetAddress>>? = null, fast: Boolean = false): Result = withContext(Dispatchers.IO) {
         val proxy = socksPort?.let { Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", it)) }
             ?: Proxy.NO_PROXY
         if (socksPort != null) dnsPort = socksPort
         val alive = aliveIps(ui.orEmpty())
+        if (fast) quickReject(alive, proxy)?.let { return@withContext it }
         // Сначала дожидаемся ответа Google и узнаём реальный кэш провайдера. Иначе снимок
         // node оставался null, пока фоновый discovery шёл параллельно, и тест принимал
         // любой доступный фронтенд googlevideo за работающий видеосервер пользователя.
@@ -277,6 +321,7 @@ object Tester {
         val hosts = UI_HOSTS + videoHosts + listOfNotNull(node?.first)
         val attempts = AtomicInteger()
         val connFails = AtomicInteger()
+        val unreachable = ConcurrentHashMap.newKeySet<String>()
         val res = hosts.map { h ->
             async {
                 val ips = when {
@@ -284,7 +329,7 @@ object Tester {
                     h == node?.first -> node.second
                     else -> ui?.get(h) ?: resolveAll(h).take(3)
                 }
-                h to checkHost(h, ips, proxy, attempts, connFails)
+                h to checkHost(h, ips, proxy, attempts, connFails, unreachable)
             }
         }.awaitAll()
         val failed = res.filter { !it.second }.map { it.first }
@@ -293,10 +338,30 @@ object Tester {
         val localOk = node?.let { n -> n.first !in failed }
         AppLog.add("tester", "result $ok/${hosts.size} video=$videoOk/${videoHosts.size}${if (localOk != null) " свой=${if (localOk) "да" else "НЕТ"}" else ""} via ${socksPort ?: "direct"}")
         if (failed.isNotEmpty()) AppLog.add("tester", "не прошли: ${failed.joinToString()}")
-        val r = Result(ok, hosts.size, failed, videoOk, attempts.get(), connFails.get(), localOk)
+        val r = Result(ok, hosts.size, failed, videoOk, attempts.get(), connFails.get(), localOk, unreachable.toList())
+        if (unreachable.isNotEmpty()) AppLog.add("tester", "нет TCP-соединения ни с одним адресом: ${unreachable.joinToString()}")
         if (r.ipBlocked) AppLog.add("tester", ProbeDiagnostics.connectionFailureLog(r))
         r
     }
+
+    /**
+     * Быстрый отсев: два видеосервера сразу, на разных живых адресах. Одного мало — бывает случайный сбой.
+     * null — вариант стоит проверить полностью: видео отвечает или не было TCP-соединения (вариант ни при чём).
+     */
+    private suspend fun quickReject(alive: List<InetAddress>, proxy: Proxy): Result? = coroutineScope {
+        if (alive.isEmpty()) return@coroutineScope null
+        val connFails = AtomicInteger()
+        val hosts = videoHosts.take(2)
+        val answered = hosts.mapIndexed { i, h ->
+            async(Dispatchers.IO) { probe(h, alive[i % alive.size], proxy) { connFails.incrementAndGet() } != null }
+        }.awaitAll().count { it }
+        if (!rejectQuickly(answered, connFails.get())) return@coroutineScope null
+        AppLog.add("tester", "видео не отвечает, вариант отброшен быстро")
+        val all = UI_HOSTS + videoHosts
+        Result(0, all.size, all, 0, attempts = hosts.size, connFails = 0)
+    }
+
+    internal fun rejectQuickly(answered: Int, connFails: Int) = answered == 0 && connFails == 0
 
     /**
      * При массовом отказе соединений ждём и проверяем ещё раз, прежде чем менять вариант.
@@ -305,14 +370,14 @@ object Tester {
      */
     suspend fun checkPatient(
         socksPort: Int, ui: Map<String, List<InetAddress>>, waits: AtomicInteger,
-        wait: suspend (Int) -> Boolean,
+        fast: Boolean = false, wait: suspend (Int) -> Boolean,
     ): Result {
-        var r = check(socksPort, ui)
+        var r = check(socksPort, ui, fast)
         while (r.ipBlocked && waits.get() < MAX_WAITS) {
             waits.incrementAndGet()
             AppLog.add("tester", "жду ${BLOCK_WAIT_S} с и проверяю этот вариант ещё раз")
             if (!wait(BLOCK_WAIT_S)) return r
-            r = check(socksPort, ui)
+            r = check(socksPort, ui, fast)
         }
         return r
     }

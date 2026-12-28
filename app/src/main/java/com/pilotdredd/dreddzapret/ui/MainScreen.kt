@@ -78,6 +78,7 @@ fun MainScreen(
     onToggle: () -> Unit,
     onPick: () -> Unit,
     onDonateLink: () -> Unit,
+    onNoVideo: () -> Unit = {},
     onUpdate: () -> Unit = {},
     onSettings: () -> Unit = {},
     onAutoStartChange: (Boolean) -> Unit = {},
@@ -142,7 +143,7 @@ fun MainScreen(
             Modifier.fillMaxSize().padding(top = if (festive) 96.dp else 64.dp, bottom = 16.dp)
         ) {
             val wide = maxWidth > maxHeight
-            if (wide) HeroLayout(s, onToggle, onPick, onUpdate, powerFocus, onQr = { showQr = true }, onLog = { showLog = true }, onSettings = { showSettings = true }) else Row(
+            if (wide) HeroLayout(s, onToggle, onPick, onNoVideo, onUpdate, powerFocus, onQr = { showQr = true }, onLog = { showLog = true }, onSettings = { showSettings = true }) else Row(
                 Modifier.fillMaxSize(),
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically
@@ -201,6 +202,10 @@ fun MainScreen(
                         }
                         Pill("Подобрать заново", enabled = !s.picking, onClick = onPick)
                         if (!wide) Pill("☕  На кофе", accent = true, onClick = { if (s.isTv) showQr = true else onDonateLink() })
+                    }
+                    if (s.status == Status.ON && !s.picking) {
+                        Spacer(Modifier.height(12.dp))
+                        Pill("Видео не идёт", onClick = onNoVideo)
                     }
                     Spacer(Modifier.height(12.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -472,10 +477,12 @@ fun DonateQrDialog(onClose: () -> Unit) {
 
 @Composable
 private fun HeroLayout(
-    s: UiState, onToggle: () -> Unit, onPick: () -> Unit, onUpdate: () -> Unit, focus: FocusRequester,
+    s: UiState, onToggle: () -> Unit, onPick: () -> Unit, onNoVideo: () -> Unit, onUpdate: () -> Unit, focus: FocusRequester,
     onQr: () -> Unit, onLog: () -> Unit, onSettings: () -> Unit,
 ) {
     val on = s.status == Status.ON
+    // После «Видео не идёт» фокус переходит на большую кнопку: второе нажатие ОК подряд не должно выключить обход
+    var noVideoAt by remember { mutableLongStateOf(0L) }
     Box(Modifier.fillMaxSize()) {
         // Справа — крупный полупрозрачный значок «play»: заполняет пустоту, при включении светится
         HeroArt(on = on, busy = s.picking || s.status == Status.STARTING,
@@ -494,7 +501,7 @@ private fun HeroLayout(
                 ProgressLine(s.progress)
             }
             Spacer(Modifier.height(26.dp))
-            BigButton(s, onToggle, Modifier.focusRequester(focus))
+            BigButton(s, { if (android.os.SystemClock.elapsedRealtime() - noVideoAt > 2000) onToggle() }, Modifier.focusRequester(focus))
             Spacer(Modifier.height(18.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                 when (val u = s.update) {
@@ -510,7 +517,15 @@ private fun HeroLayout(
                 Pill("Лог", onClick = onLog)
             }
             Spacer(Modifier.height(10.dp))
-            Pill("Настройки", onClick = onSettings)
+            Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                Pill("Настройки", onClick = onSettings)
+                if (on && !s.picking) Pill("Видео не идёт", onClick = {
+                    // Кнопка сейчас исчезнет: переводим фокус пульта, чтобы он не потерялся
+                    noVideoAt = android.os.SystemClock.elapsedRealtime()
+                    runCatching { focus.requestFocus() }
+                    onNoVideo()
+                })
+            }
         }
 
         Box(Modifier.align(Alignment.BottomEnd).padding(end = 40.dp, bottom = 22.dp)) { DonateCorner(onQr) }

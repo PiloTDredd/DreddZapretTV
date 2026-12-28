@@ -47,7 +47,7 @@ internal fun LogDialog(s: UiState, onClose: () -> Unit) {
     val focus = remember { FocusRequester() }
     val scroll = rememberScrollState()
     val scope = rememberCoroutineScope()
-    val lines = remember { AppLog.snapshot() }
+    val lines = remember { AppLog.snapshot().takeLast(400) } // весь журнал одним текстом слабая приставка не потянет; в файле он целиком
     var showSend by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
     // Сразу показываем конец: там итог
