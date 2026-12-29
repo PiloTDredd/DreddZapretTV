@@ -13,6 +13,7 @@ import java.net.Proxy
 import java.net.Socket
 import java.net.SocketException
 import java.net.SocketTimeoutException
+import java.security.cert.CertificateException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import javax.net.ssl.SSLContext
@@ -51,6 +52,10 @@ object Tester {
         val localOk: Boolean? = null,
         /** Не прошли, потому что ни один адрес не принял даже TCP-соединение: вариант обхода тут ни при чём. */
         val unreachable: List<String> = emptyList(),
+        /** Отброшен быстрым отсевом: полной проверки не было. */
+        val quickRejected: Boolean = false,
+        /** Android 7–9: отвечает ли YouTube и по системному TLS 1.2. null — не проверяли или не было соединения. */
+        val tls12Ok: Boolean? = null,
     ) {
         val allOk get() = ok == total
         /** Сайт и API открываются. */
@@ -67,7 +72,7 @@ object Tester {
         val addressLimited get() = !coreOk && videoOk > 0 && CORE.any { it !in failed } &&
             UI_HOSTS.all { it !in failed || it in unreachable }
         /** Сначала — чтобы YouTube работал, потом превью, потом число видеосерверов, потом остальное. */
-        val score get() = (if (usable) 1000 else 0) + (if (imagesOk) 500 else 0) + (if (localOk == true) 300 else 0) + videoOk * 100 + ok
+        val score get() = (if (usable) 1000 else 0) + (if (imagesOk) 500 else 0) + (if (localOk == true) 300 else 0) + (if (tls12Ok == true) 200 else 0) + videoOk * 100 + ok
     }
 
     /** Имена видеосерверов: фильтру важно только имя *.googlevideo.com. */
@@ -338,10 +343,58 @@ object Tester {
         val localOk = node?.let { n -> n.first !in failed }
         AppLog.add("tester", "result $ok/${hosts.size} video=$videoOk/${videoHosts.size}${if (localOk != null) " свой=${if (localOk) "да" else "НЕТ"}" else ""} via ${socksPort ?: "direct"}")
         if (failed.isNotEmpty()) AppLog.add("tester", "не прошли: ${failed.joinToString()}")
-        val r = Result(ok, hosts.size, failed, videoOk, attempts.get(), connFails.get(), localOk, unreachable.toList())
+        var r = Result(ok, hosts.size, failed, videoOk, attempts.get(), connFails.get(), localOk, unreachable.toList())
+        if (socksPort != null && !nativeTls13 && r.usable) {
+            val targets = listOf(CORE.first() to (ui?.get(CORE.first()) ?: resolveAll(CORE.first()))) +
+                listOfNotNull(node?.takeIf { localOk == true })
+            r = r.copy(tls12Ok = checkTls12(targets, proxy))
+        }
         if (unreachable.isNotEmpty()) AppLog.add("tester", "нет TCP-соединения ни с одним адресом: ${unreachable.joinToString()}")
         if (r.ipBlocked) AppLog.add("tester", ProbeDiagnostics.connectionFailureLog(r))
         r
+    }
+
+    /**
+     * Приложения на Android 7–9 могут ходить системным TLS 1.2, а его ClientHello фильтр видит иначе, чем наш TLS 1.3:
+     * проверка проходила, а YouTube стоял. Отказ не бракует вариант, а только заставляет поискать лучше:
+     * часть приложений носит свой TLS 1.3, и по одному TLS 1.2 судить нельзя (так ошибались до 2.3).
+     */
+    private suspend fun checkTls12(targets: List<Pair<String, List<InetAddress>>>, proxy: Proxy): Boolean? = coroutineScope {
+        val answers = targets.map { (host, ips) ->
+            async(Dispatchers.IO) {
+                val tries = addressOrder(ips, deadIps).take(2).map { ip -> tls12(host, ip, proxy).also { if (it == true) return@async true } }
+                if (false in tries) false else null
+            }
+        }.awaitAll()
+        val ok = tls12Verdict(answers)
+        AppLog.add("tester", "TLS 1.2: ${targets.zip(answers).joinToString { (t, a) -> "${t.first} ${when (a) { true -> "да"; false -> "НЕТ"; null -> "нет соединения" }}" }}")
+        ok
+    }
+
+    /** Хоть один отказ — отказ; ни одного ответа — неизвестно. */
+    internal fun tls12Verdict(answers: List<Boolean?>): Boolean? =
+        if (false in answers) false else if (true in answers) true else null
+
+    /** Рукопожатие системным TLS 1.2. null — не было TCP-соединения. */
+    private fun tls12(host: String, ip: InetAddress, proxy: Proxy): Boolean? {
+        var connected = false
+        return try {
+            Socket(proxy).use { raw ->
+                raw.connect(InetSocketAddress(ip, 443), TIMEOUT)
+                connected = true
+                raw.soTimeout = TIMEOUT
+                ((SSLSocketFactory.getDefault() as SSLSocketFactory).createSocket(raw, host, 443, true) as SSLSocket).use { s ->
+                    s.enabledProtocols = arrayOf("TLSv1.2")
+                    s.startHandshake()
+                }
+            }
+            true
+        } catch (e: Exception) {
+            // Сертификат дошёл, но не понравился (сбитые часы, старые корневые) — значит, связь есть
+            if (generateSequence<Throwable>(e) { it.cause }.take(8).any { it is CertificateException }) return true
+            AppLog.add("tester", "TLS 1.2 $host@${ip.hostAddress}: ${e.javaClass.simpleName} ${e.message}")
+            if (connected) false else null
+        }
     }
 
     /**
@@ -358,7 +411,7 @@ object Tester {
         if (!rejectQuickly(answered, connFails.get())) return@coroutineScope null
         AppLog.add("tester", "видео не отвечает, вариант отброшен быстро")
         val all = UI_HOSTS + videoHosts
-        Result(0, all.size, all, 0, attempts = hosts.size, connFails = 0)
+        Result(0, all.size, all, 0, attempts = hosts.size, connFails = 0, quickRejected = true)
     }
 
     internal fun rejectQuickly(answered: Int, connFails: Int) = answered == 0 && connFails == 0

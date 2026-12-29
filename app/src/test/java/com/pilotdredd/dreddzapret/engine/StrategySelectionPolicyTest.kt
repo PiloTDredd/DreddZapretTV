@@ -55,14 +55,68 @@ class StrategySelectionPolicyTest {
         assertFalse(StrategySelectionPolicy.skipImmediateRetry(searchCompleted = true, result = failed.copy(failed = listOf("i.ytimg.com"), videoOk = 4)))
     }
 
+    private val full = Tester.Result(ok = 9, total = 9, failed = emptyList(), videoOk = 4, localOk = true)
+    private val silentCache = full.copy(ok = 8, failed = listOf("rr1---sn-x.googlevideo.com"), localOk = false)
+    private val quick = Tester.Result(ok = 0, total = 8, failed = Tester.UI_HOSTS, videoOk = 0, quickRejected = true)
+
     @Test
-    fun localCacheFailureAllowsOnlyFewExtraTries() {
-        val r = Tester.Result(ok = 8, total = 9, failed = listOf("rr1---sn-x.googlevideo.com"), videoOk = 4, localOk = false)
-        assertFalse(StrategySelectionPolicy.stopSearch(r, extraTries = 0))
-        assertTrue(StrategySelectionPolicy.stopSearch(r, extraTries = StrategySelectionPolicy.LOCAL_CACHE_TRIES))
-        assertTrue(StrategySelectionPolicy.stopSearch(r.copy(localOk = true), extraTries = 0))
-        assertTrue(StrategySelectionPolicy.stopSearch(r.copy(localOk = null), extraTries = 0))
-        assertFalse(StrategySelectionPolicy.stopSearch(r.copy(failed = Tester.UI_HOSTS), extraTries = 9))
+    fun silentCacheOrTls12KeepsSearching() {
+        assertTrue(StrategySelectionPolicy.stopSearch(full))
+        assertTrue(StrategySelectionPolicy.stopSearch(full.copy(localOk = null)))
+        assertTrue(StrategySelectionPolicy.stopSearch(full.copy(tls12Ok = true)))
+        assertFalse(StrategySelectionPolicy.stopSearch(silentCache))
+        assertFalse(StrategySelectionPolicy.stopSearch(full.copy(tls12Ok = false)))
+        assertFalse(StrategySelectionPolicy.stopSearch(quick))
+    }
+
+    @Test
+    fun tls12FailureStillLeavesStrategyUsable() {
+        val r = full.copy(tls12Ok = false)
+        assertTrue(StrategySelectionPolicy.enoughForSearch(r))
+        assertTrue(StrategySelectionPolicy.worthKeeping(r))
+        assertTrue(full.copy(tls12Ok = true).score > r.score)
+    }
+
+    /** Дюна, 2.4: подходящий вариант, пять отброшенных сразу, ещё один похуже и только потом 9/9. */
+    @Test
+    fun quickRejectsDoNotUseUpFullTries() {
+        val tries = StrategySelectionPolicy.ExtraTries()
+        assertFalse(tries.spend(silentCache))
+        repeat(6) { assertFalse(tries.spend(quick)) }
+        assertFalse(tries.spend(silentCache))
+    }
+
+    @Test
+    fun extraTriesAreLimited() {
+        val a = StrategySelectionPolicy.ExtraTries()
+        repeat(StrategySelectionPolicy.LOCAL_CACHE_TRIES) { assertFalse(a.spend(silentCache)) }
+        assertTrue(a.spend(silentCache))
+        val b = StrategySelectionPolicy.ExtraTries()
+        repeat(StrategySelectionPolicy.QUICK_REJECT_TRIES - 1) { assertFalse(b.spend(quick)) }
+        assertTrue(b.spend(quick))
+    }
+
+    @Test
+    fun goodVariantIsNotReplacedByWorse() {
+        assertTrue(StrategySelectionPolicy.worseThanCurrent(full, silentCache))
+        assertFalse(StrategySelectionPolicy.worseThanCurrent(full, full))
+        assertFalse(StrategySelectionPolicy.worseThanCurrent(silentCache, silentCache))
+    }
+
+    /** Киселёвск, 2.4: утром 9/9, вечером видеосервер замолчал — замену искать нужно. */
+    @Test
+    fun onlyIncompleteVariantIsMarkedAsSearched() {
+        assertFalse(StrategySelectionPolicy.needsSearchMark(full))
+        assertTrue(StrategySelectionPolicy.needsSearchMark(silentCache))
+        assertFalse(StrategySelectionPolicy.needsSearchMark(quick))
+    }
+
+    @Test
+    fun repeatedPickTriesOtherVariantsFirst() {
+        val all = listOf("a", "b", "c")
+        assertEquals(all, StrategySelectionPolicy.pickOrder(all, emptySet()))
+        assertEquals(listOf("a", "c", "b"), StrategySelectionPolicy.pickOrder(all, setOf("b")))
+        assertEquals(all, StrategySelectionPolicy.pickOrder(all, all.toSet()))
     }
 
     @Test

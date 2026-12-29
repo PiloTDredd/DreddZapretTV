@@ -24,6 +24,13 @@ class UpdaterTest {
         assertFalse(Updater.isNewer("v2.4", "2.4"))
     }
 
+    @Test fun v241IsOfferedToV24ButNotToItselfOrNewer() {
+        assertTrue(Updater.isNewer("v2.4.1", "2.4"))
+        assertFalse(Updater.isNewer("v2.4.1", "2.4.1"))
+        assertFalse(Updater.isNewer("v2.4.1", "2.5"))
+        assertFalse(Updater.isNewer("v2.4", "2.4.1"))
+    }
+
     @Test fun publishedApkNameAndRepositoryMatchExistingUpdater() {
         assertEquals("DreddZapretTV.apk", Updater.ASSET)
         assertEquals("PiloTDredd/DreddZapretTV", Updater.REPO)

@@ -158,6 +158,7 @@ class MainActivity : ComponentActivity() {
         picking.value = true
         AppState.message.value = ""
         AppState.allTried = false
+        AppState.pickedEarlier += AppState.videoRejected
         AppState.videoRejected.clear()
         DzVpnService.cancelSearch()
         lifecycleScope.launch {
@@ -169,7 +170,8 @@ class MainActivity : ComponentActivity() {
             val dpi = ByeDpi(ctx, 10810)
             try {
             var best: Pair<String, Tester.Result>? = null
-            val all = Strategies.list
+            val earlier = AppState.pickedEarlier.toSet()
+            val all = StrategySelectionPolicy.pickOrder(Strategies.list, earlier)
             pickText.value = "Ищу DNS без подмены…"
             // Те же DNS и адреса, что потом получит YouTube
             val route = withContext(Dispatchers.IO) {
@@ -198,9 +200,12 @@ class MainActivity : ComponentActivity() {
                 return@launch
             }
             val waits = AtomicInteger()
-            var extraTries = 0
+            val extraTries = StrategySelectionPolicy.ExtraTries()
+            var onlyEarlier = false
             var blockedInRow = 0
             for ((i, s) in all.withIndex()) {
+                // Новые варианты лучше не нашли — остаётся сравнить с теми, что выбирали раньше
+                if (onlyEarlier && s !in earlier) continue
                 if (!ByeDpi.supported(s)) { AppLog.add("pick", "${i + 1}/${all.size}: пропускаю, нужен -S :: $s"); continue }
                 pickText.value = "Пробую вариант ${i + 1} из ${all.size}…"
                 pickProgress.value = (i + 1f) / (all.size + 1f)
@@ -219,9 +224,9 @@ class MainActivity : ComponentActivity() {
                 withContext(Dispatchers.IO) { dpi.stop() }
                 AppLog.add("pick", "${i + 1}/${all.size}: ${r.ok}/${r.total}, видео ${r.videoOk} :: $s")
                 if (best == null || r.score > best.second.score) best = s to r
-                if (StrategySelectionPolicy.stopSearch(r, extraTries)) break
+                if (StrategySelectionPolicy.stopSearch(r)) break
                 // Подходящий вариант уже есть, но видеосервер не ответил: ищем лучше, но недолго
-                if (best?.second?.let(StrategySelectionPolicy::enoughForSearch) == true && ++extraTries > StrategySelectionPolicy.LOCAL_CACHE_TRIES) break
+                if (best?.second?.let(StrategySelectionPolicy::enoughForSearch) == true && extraTries.spend(r)) onlyEarlier = true
                 blockedInRow = if (r.ipBlocked) blockedInRow + 1 else 0
                 if (StrategySelectionPolicy.addressesClosed(blockedInRow, waits.get())) {
                     AppLog.add("pick", "адреса YouTube не отвечают совсем, останавливаю перебор")
@@ -250,7 +255,14 @@ class MainActivity : ComponentActivity() {
             // instead of persisting the best failing candidate from this scan.
             val persisted = StrategySelectionPolicy.persistedStrategy(AppState.strategy(ctx), b.first, b.second)
             if (persisted != AppState.strategy(ctx)) AppState.setStrategy(ctx, persisted)
-            if (StrategySelectionPolicy.worthKeeping(b.second)) NetworkProfiles.remember(ctx, NetworkProfiles.transport(ctx), b.first)
+            if (StrategySelectionPolicy.worthKeeping(b.second)) {
+                val transport = NetworkProfiles.transport(ctx)
+                NetworkProfiles.remember(ctx, transport, b.first)
+                NetworkProfiles.markSearched(ctx, transport, b.first, b.second)
+                // Круг закончился: снова пришли к уже выбранному
+                if (b.first in earlier) AppState.pickedEarlier.clear()
+                AppState.pickedEarlier += b.first
+            }
             AppState.allTried = StrategySelectionPolicy.skipImmediateRetry(searchCompleted = true, result = b.second)
             pickText.value = ProbeDiagnostics.warning(b.second).ifEmpty {
                 if (StrategySelectionPolicy.enoughForSearch(b.second)) "Проверка соединения пройдена — проверь видео ✅"

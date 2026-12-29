@@ -40,6 +40,18 @@ internal object NetworkProfiles {
         }
     }
 
+    /**
+     * Вариант, лучше которого в этой сети уже искали и не нашли (или его выбрал сам человек).
+     * Без этой отметки приложение искало бы заново при каждом включении. Ставим её только на вариант,
+     * с которым открылось не всё: если испортится полностью рабочий, замену нужно искать.
+     */
+    fun searchedFor(ctx: Context, transport: String): String? =
+        ctx.getSharedPreferences("dz", Context.MODE_PRIVATE).getString("searched_$transport", null)
+
+    fun markSearched(ctx: Context, transport: String, strategy: String, result: Tester.Result) =
+        ctx.getSharedPreferences("dz", Context.MODE_PRIVATE).edit()
+            .putString("searched_$transport", strategy.takeIf { StrategySelectionPolicy.needsSearchMark(result) }).apply()
+
     fun classify(caps: NetworkCapabilities): String? {
         if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return null
         if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) return null

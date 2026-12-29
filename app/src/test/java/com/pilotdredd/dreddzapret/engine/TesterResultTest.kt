@@ -42,7 +42,7 @@ class TesterResultTest {
     fun deadAddressesDoNotDiscardWorkingStrategy() {
         assertFalse(beeline.usable)
         assertTrue(beeline.addressLimited)
-        assertTrue(StrategySelectionPolicy.stopSearch(beeline, extraTries = 0))
+        assertTrue(StrategySelectionPolicy.stopSearch(beeline))
         assertEquals("new", StrategySelectionPolicy.persistedStrategy("old", "new", beeline))
         assertEquals(ProbeDiagnostics.ADDRESS_FAILURE, ProbeDiagnostics.warning(beeline))
     }
@@ -61,6 +61,13 @@ class TesterResultTest {
         assertTrue(Tester.rejectQuickly(answered = 0, connFails = 0))
         assertFalse(Tester.rejectQuickly(answered = 1, connFails = 0))
         assertFalse(Tester.rejectQuickly(answered = 0, connFails = 1))
+    }
+
+    @Test
+    fun tls12VerdictNeedsRealRefusal() {
+        assertEquals(false, Tester.tls12Verdict(listOf(true, false)))
+        assertEquals(true, Tester.tls12Verdict(listOf(true, null)))
+        assertEquals(null, Tester.tls12Verdict(listOf(null, null)))
     }
 
     @Test

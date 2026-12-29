@@ -18,6 +18,9 @@ object AppState {
     /** Варианты, про которые человек сказал «Видео не идёт»: по этой кнопке их больше не предлагаем. */
     val videoRejected: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
+    /** Что уже выбирал ручной подбор и что человек отверг: «Подобрать заново» пробует это последним. */
+    val pickedEarlier: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
     private fun prefs(ctx: Context) = ctx.getSharedPreferences("dz", Context.MODE_PRIVATE)
 
     fun strategy(ctx: Context): String =

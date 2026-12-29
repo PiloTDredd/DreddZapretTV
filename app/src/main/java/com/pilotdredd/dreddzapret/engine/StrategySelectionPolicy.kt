@@ -5,13 +5,39 @@ internal object StrategySelectionPolicy {
     /** A local video cache may fail even when the YouTube UI and video hosts respond. */
     fun enoughForSearch(result: Tester.Result): Boolean = result.usable && result.imagesOk
 
-    /** Столько ещё вариантов пробуем, если всё открылось, кроме видеосервера, с которого пойдёт видео. */
-    const val LOCAL_CACHE_TRIES = 4
+    /** Лучше искать нечего: открылось всё, включая видеосервер человека, а на старых Android — и по TLS 1.2. */
+    fun complete(result: Tester.Result): Boolean =
+        enoughForSearch(result) && result.localOk != false && result.tls12Ok != false
 
-    /** Закончить подбор на этом варианте. extraTries — сколько вариантов уже попробовали сверх первого подходящего. */
-    fun stopSearch(result: Tester.Result, extraTries: Int): Boolean =
-        result.addressLimited ||
-            (enoughForSearch(result) && (result.localOk != false || extraTries >= LOCAL_CACHE_TRIES))
+    /** Подходит, но не всё открылось: лучше уже искали, при каждом включении не повторяем. */
+    fun needsSearchMark(result: Tester.Result): Boolean = enoughForSearch(result) && !complete(result)
+
+    /** Закончить подбор на этом варианте. */
+    fun stopSearch(result: Tester.Result): Boolean = result.addressLimited || complete(result)
+
+    /** Столько ещё вариантов проверяем полностью, если подходящий есть, но с ним открылось не всё. */
+    const val LOCAL_CACHE_TRIES = 4
+    /** Отброшенные сразу считаем отдельно: раньше они съедали все попытки, и до рабочего варианта не доходило. */
+    const val QUICK_REJECT_TRIES = 12
+
+    /** Сколько ещё искать вариант лучше, когда подходящий уже есть. */
+    class ExtraTries {
+        private var full = 0
+        private var quick = 0
+        /** Учесть проверенный вариант (первый подходящий — тоже). true — попытки кончились. */
+        fun spend(result: Tester.Result): Boolean {
+            if (result.quickRejected) quick++ else full++
+            return full > LOCAL_CACHE_TRIES || quick >= QUICK_REJECT_TRIES
+        }
+    }
+
+    /** По кнопке «Видео не идёт» не меняем вариант, с которым открылось всё, на тот, с которым молчит видеосервер. */
+    fun worseThanCurrent(current: Tester.Result, candidate: Tester.Result): Boolean =
+        complete(current) && !complete(candidate)
+
+    /** Порядок ручного подбора: уже выбранные раньше — в конец, чтобы «Подобрать заново» не возвращал то же самое. */
+    fun pickOrder(all: List<String>, pickedEarlier: Set<String>): List<String> =
+        all.filter { it !in pickedEarlier } + all.filter { it in pickedEarlier }
 
     /** Вариант стоит сохранить: YouTube открылся или мешают только адреса, на которые вариант не влияет. */
     fun worthKeeping(result: Tester.Result): Boolean = result.usable || result.addressLimited
