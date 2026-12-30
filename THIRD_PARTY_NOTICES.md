@@ -4,7 +4,7 @@ DreddZapret TV включает в APK собранные из исходник�
 
 ## byedpi
 
-https://github.com/hufrea/byedpi
+https://github.com/hufrea/byedpi (с нашим патчем third_party/patches/byedpi-dreddzapret.patch)
 
 ```
 MIT License

@@ -99,14 +99,14 @@ internal fun WhatsNewDialog(onClose: () -> Unit) {
                 .padding(horizontal = 30.dp, vertical = 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Text("Что нового в 2.4.1", color = Text1, fontSize = 24.sp)
+            Text("Что нового в 2.4.2", color = Text1, fontSize = 24.sp)
             Spacer(Modifier.height(14.dp))
             Text(
-                "• Если твой видеосервер не отвечает, приложение само поищет вариант лучше.\n\n" +
-                    "• «Видео не идёт» больше не меняет хороший вариант на худший.\n\n" +
-                    "• «Подобрать заново» при повторном нажатии пробует другие варианты.\n\n" +
-                    "• Android 7–9: добавлена проверка по TLS 1.2.\n\n" +
-                    "• Поддержка LiteTube.",
+                "• Приложение находит Electric Eel и пускает его через обход.\n\n" +
+                    "• Если адреса YouTube отвечают через раз, приложение больше не запускает длинный перебор.\n\n" +
+                    "• Подбор на Android 7–9 снова быстрый.\n\n" +
+                    "• Обход действует только на сайты YouTube: обновления и перевод внутри приложений идут напрямую.\n\n" +
+                    "• Запасной защищённый DNS, если провайдер подменяет обычный.",
                 color = Text1, fontSize = 15.sp, textAlign = TextAlign.Start
             )
             Spacer(Modifier.height(20.dp))

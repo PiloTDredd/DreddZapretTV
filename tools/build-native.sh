@@ -13,7 +13,11 @@ ABIS="${ABIS:-armeabi-v7a arm64-v8a x86_64}"
 echo "NDK: $NDK"
 
 # --- byedpi ---
-B="$ROOT/third_party/byedpi"
+# Подмодуль не меняем: собираем копию с нашим патчем (список сайтов -G, свой DNS -J)
+B="$ROOT/build/native-byedpi"
+rm -rf "$B"; mkdir -p "$B"
+cp "$ROOT"/third_party/byedpi/*.c "$ROOT"/third_party/byedpi/*.h "$B/"
+(cd "$B" && sed -i 's/\r$//' ./*.c ./*.h && sed 's/\r$//' "$ROOT/third_party/patches/byedpi-dreddzapret.patch" | patch -p1)
 SRC="packets.c main.c conev.c proxy.c desync.c mpool.c extend.c"
 for abi in $ABIS; do
   case $abi in

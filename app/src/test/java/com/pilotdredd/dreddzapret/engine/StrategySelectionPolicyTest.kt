@@ -60,21 +60,20 @@ class StrategySelectionPolicyTest {
     private val quick = Tester.Result(ok = 0, total = 8, failed = Tester.UI_HOSTS, videoOk = 0, quickRejected = true)
 
     @Test
-    fun silentCacheOrTls12KeepsSearching() {
+    fun silentCacheKeepsSearching() {
         assertTrue(StrategySelectionPolicy.stopSearch(full))
         assertTrue(StrategySelectionPolicy.stopSearch(full.copy(localOk = null)))
-        assertTrue(StrategySelectionPolicy.stopSearch(full.copy(tls12Ok = true)))
         assertFalse(StrategySelectionPolicy.stopSearch(silentCache))
-        assertFalse(StrategySelectionPolicy.stopSearch(full.copy(tls12Ok = false)))
         assertFalse(StrategySelectionPolicy.stopSearch(quick))
     }
 
+    /** Dune, Ростелеком, вечер: отвечало 12 адресов из 15; днём — все или 14 из 15. */
     @Test
-    fun tls12FailureStillLeavesStrategyUsable() {
-        val r = full.copy(tls12Ok = false)
-        assertTrue(StrategySelectionPolicy.enoughForSearch(r))
-        assertTrue(StrategySelectionPolicy.worthKeeping(r))
-        assertTrue(full.copy(tls12Ok = true).score > r.score)
+    fun longSearchIsSkippedOnlyWhenAddressesAreFailing() {
+        assertTrue(StrategySelectionPolicy.addressesShaky(12 * 100 / 15))
+        assertFalse(StrategySelectionPolicy.addressesShaky(14 * 100 / 15))
+        assertFalse(StrategySelectionPolicy.addressesShaky(13 * 100 / 15))
+        assertFalse(StrategySelectionPolicy.addressesShaky(null))
     }
 
     /** Дюна, 2.4: подходящий вариант, пять отброшенных сразу, ещё один похуже и только потом 9/9. */
@@ -126,6 +125,39 @@ class StrategySelectionPolicyTest {
         assertEquals(listOf("d", "a"), StrategySelectionPolicy.nextCandidates(all, "c", setOf("b", "c")))
         assertEquals(all, StrategySelectionPolicy.nextCandidates(all, "старый вариант", emptySet()))
         assertEquals(emptyList<String>(), StrategySelectionPolicy.nextCandidates(all, "a", all.toSet()))
+    }
+
+    private fun coreSilent(vararg hosts: String) = full.copy(ok = 9 - hosts.size, failed = hosts.toList())
+
+    /** TCL, Ростелеком, 2.4: youtubei молчал с 15 вариантами из 36, остальное открывалось. */
+    @Test
+    fun searchStopsWhenTheSameHostIsAlwaysSilent() {
+        val s = StrategySelectionPolicy.SameHost()
+        repeat(StrategySelectionPolicy.SAME_HOST_TRIES - 1) {
+            assertFalse(s.spend(coreSilent("youtubei.googleapis.com")))
+            assertFalse(s.spend(quick)) // отброшенные сразу счёт не меняют
+        }
+        assertTrue(s.spend(coreSilent("youtubei.googleapis.com")))
+        assertEquals("youtubei.googleapis.com", s.stuckOn)
+    }
+
+    @Test
+    fun hostThatAnsweredOnceKeepsSearchGoing() {
+        val s = StrategySelectionPolicy.SameHost()
+        repeat(StrategySelectionPolicy.SAME_HOST_TRIES - 1) { s.spend(coreSilent("www.youtube.com")) }
+        // www ответил, теперь молчит API: дело может быть в варианте
+        assertFalse(s.spend(coreSilent("youtubei.googleapis.com")))
+        assertFalse(s.spend(coreSilent("www.youtube.com")))
+        assertEquals(null, s.stuckOn)
+    }
+
+    @Test
+    fun variantsWithOtherFailuresAreNotCounted() {
+        val s = StrategySelectionPolicy.SameHost()
+        repeat(10) {
+            assertFalse(s.spend(coreSilent("www.youtube.com", "youtubei.googleapis.com")))
+            assertFalse(s.spend(coreSilent("www.youtube.com", "i.ytimg.com")))
+        }
     }
 
     @Test

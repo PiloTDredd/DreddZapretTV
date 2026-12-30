@@ -1,0 +1,174 @@
+diff --git a/extend.c b/extend.c
+index 310f6b6..effb260 100644
+--- a/extend.c
++++ b/extend.c
+@@ -239,6 +239,19 @@ static bool check_host(
+ }
+ 
+ 
++// The request names a host outside of the list. No host found - not foreign.
++static bool is_foreign_host(
++        struct mphdr *hosts, const char *buffer, ssize_t n)
++{
++    char *host = 0;
++    int len = parse_tls(buffer, n, &host);
++    if (!len) {
++        len = parse_http(buffer, n, &host, 0);
++    }
++    return len > 0 && !check_host(hosts, buffer, n);
++}
++
++
+ static bool check_ip(
+         struct mphdr *ipset, const union sockaddr_u *dst)
+ {
+@@ -635,7 +648,16 @@ int connect_hook(struct poolhd *pool, struct eval *val,
+ 
+ static int setup_conn(struct eval *client, const char *buffer, ssize_t n)
+ {
+-    struct desync_params *dp = find_dp(client, buffer, n, &client->pair->addr);
++    struct desync_params *dp;
++    if (params.only_hosts && is_foreign_host(params.only_hosts, buffer, n)) {
++        // All bits are set: a failure never moves this connection to a desync group
++        dp = &params.direct_dp;
++        dp->id = -1;
++        dp->str = "";
++        dp->bit = params.dp_full_mask;
++        client->dp_mask = params.dp_full_mask;
++    }
++    else dp = find_dp(client, buffer, n, &client->pair->addr);
+     if (!dp) {
+         LOG(LOG_E, "drop connection\n");
+         return -1;
+diff --git a/main.c b/main.c
+index 50b7add..c30483f 100644
+--- a/main.c
++++ b/main.c
+@@ -195,6 +195,9 @@ const struct option options[] = {
+     {"connect-to",    1, 0, 'C'}, //
+     {"rst",           0, 0, '0'}, //
+     {"comment",       1, 0, '#'}, //
++    {"only-hosts",    1, 0, 'G'}, // DreddZapret
++    {"dns-port",      1, 0, 'J'}, // DreddZapret
++    {"recv-mss",      1, 0, 'k'}, // DreddZapret
+     {"cache-merge",   1, 0, '/'},
+     {0}
+ };
+@@ -1307,6 +1310,45 @@ int parse_args(int argc, char **argv)
+             params.protect_path = optarg;
+             break;
+         #endif
++        case 'G': {
++            if (!params.only_hosts && 
++                    !(params.only_hosts = mem_pool(MF_STATIC, CMP_HOST))) {
++                return -1;
++            }
++            ssize_t hsize = 0;
++            char *hdata = ftob(optarg, &hsize);
++            if (!hdata) {
++                uniperror("read/parse");
++                invalid = 1;
++                continue;
++            }
++            char **hd = add((void *)&params.need_free, &params.need_free_n, sizeof(hdata));
++            if (!hd) {
++                return -1;
++            }
++            *hd = hdata;
++            if (parse_hosts(params.only_hosts, hdata, hsize)) {
++                uniperror("parse_hosts");
++                return -1;
++            }
++            break;
++        }
++        case 'J':
++            val = strtol(optarg, &end, 0);
++            if (val <= 0 || val > 0xffff || *end)
++                invalid = 1;
++            else
++                params.dns_port = htons(val);
++            break;
++            
++        case 'k':
++            val = strtol(optarg, &end, 0);
++            if (val < 88 || val > 1460 || *end)
++                invalid = 1;
++            else
++                params.recv_mss = val;
++            break;
++            
+         case 0:
+             break;
+             
+diff --git a/params.h b/params.h
+index 0e41c16..09f2b07 100644
+--- a/params.h
++++ b/params.h
+@@ -174,6 +174,13 @@ struct params {
+     int need_free_n;
+     
+     const char *protect_path;
++    // DreddZapret: desync only these hosts, send any other known host as is
++    struct mphdr *only_hosts;
++    struct desync_params direct_dp;
++    // DreddZapret: local resolver for UDP port 53 (network order), 0 - off
++    uint16_t dns_port;
++    // DreddZapret: ask servers to answer in segments of this size, 0 - off
++    int recv_mss;
+     bool daemonize;
+     const char *pid_file;
+     int pid_fd;
+diff --git a/proxy.c b/proxy.c
+index 3be4934..7bd70fc 100644
+--- a/proxy.c
++++ b/proxy.c
+@@ -500,6 +500,13 @@ int create_conn(struct poolhd *pool,
+         close(sfd);
+         return -1;
+     }
++    // DreddZapret
++    if (params.recv_mss && setsockopt(sfd, IPPROTO_TCP,
++            TCP_MAXSEG, (char *)&params.recv_mss, sizeof(params.recv_mss))) {
++        uniperror("setsockopt TCP_MAXSEG");
++        close(sfd);
++        return -1;
++    }
+     #ifdef TCP_FASTOPEN_CONNECT
+     int yes = 1;
+     if (params.tfo && setsockopt(sfd, IPPROTO_TCP,
+@@ -855,8 +862,16 @@ int on_udp_tunnel(struct poolhd *pool, struct eval *val, int et)
+                 return -1;
+             }
+             if (!pair->addr.in.sin_port) {
++                // DreddZapret: DNS goes to the local resolver, the client keeps seeing its server
++                union sockaddr_u real = addr;
++                if (params.dns_port && addr.sa.sa_family == AF_INET
++                        && addr.in.sin_port == htons(53)) {
++                    real.in.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
++                    real.in.sin_port = params.dns_port;
++                }
+                 if (params.baddr.sa.sa_family == AF_INET6) {
+                     map_fix(&addr, 6);
++                    map_fix(&real, 6);
+                 }
+                 if (params.baddr.sa.sa_family != addr.sa.sa_family) {
+                     return -1;
+@@ -864,7 +879,7 @@ int on_udp_tunnel(struct poolhd *pool, struct eval *val, int et)
+                 LOG(LOG_S, "udp addr: fd=%d, addr=%s:%d\n", 
+                     val->fd, straddr(addr).s, ntohs(addr.in.sin_port));
+                     
+-                if (connect(pair->fd, &addr.sa, SA_SIZE(&addr)) < 0) {
++                if (connect(pair->fd, &real.sa, SA_SIZE(&real)) < 0) {
+                     uniperror("connect");
+                     return -1;
+                 }
+@@ -873,6 +888,9 @@ int on_udp_tunnel(struct poolhd *pool, struct eval *val, int et)
+             ns = udp_hook(pair, data + offs, n - offs, &pair->addr);
+         }
+         else {
++            if (params.dns_port && val->addr.in.sin_port == htons(53)) {
++                addr = val->addr;
++            }
+             map_fix(&addr, 0);
+             memset(buff->data, 0, S_SIZE_I6);
+             

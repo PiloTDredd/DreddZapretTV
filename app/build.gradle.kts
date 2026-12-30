@@ -22,8 +22,8 @@ android {
         applicationId = "com.pilotdredd.dreddzapret"
         minSdk = 24
         targetSdk = 37
-        versionCode = 14
-        versionName = "2.4.1"
+        versionCode = 15
+        versionName = "2.4.2"
     }
 
     signingConfigs {
@@ -50,6 +50,8 @@ android {
         compose = true
         buildConfig = true
     }
+    // Журнал Android в обычных тестах — заглушка
+    testOptions { unitTests.isReturnDefaultValues = true }
     packaging {
         // byedpi запускается как отдельный процесс из nativeLibraryDir
         jniLibs { useLegacyPackaging = true }

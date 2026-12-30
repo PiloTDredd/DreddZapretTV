@@ -63,11 +63,18 @@ class TesterResultTest {
         assertFalse(Tester.rejectQuickly(answered = 0, connFails = 1))
     }
 
+    /** Google W2 и Р-лайн: видео 4/4, а к сайту и API нет TCP-соединения. */
     @Test
-    fun tls12VerdictNeedsRealRefusal() {
-        assertEquals(false, Tester.tls12Verdict(listOf(true, false)))
-        assertEquals(true, Tester.tls12Verdict(listOf(true, null)))
-        assertEquals(null, Tester.tls12Verdict(listOf(null, null)))
+    fun deadCoreAddressesAreNotBlamedOnStrategy() {
+        val core = listOf("www.youtube.com", "youtubei.googleapis.com")
+        val r = Tester.Result(ok = 6, total = 8, failed = core, videoOk = 4, unreachable = core)
+        assertTrue(r.addressesToBlame)
+        assertEquals(ProbeDiagnostics.ADDRESSES_BUSY, ProbeDiagnostics.warning(r))
+        assertFalse(StrategySelectionPolicy.worthKeeping(r))
+        // Соединение было, а ответа нет — это фильтр, вариант искать нужно
+        assertFalse(r.copy(unreachable = core.take(1)).addressesToBlame)
+        assertFalse(r.copy(videoOk = 0).addressesToBlame)
+        assertFalse(r.copy(failed = listOf("i.ytimg.com")).addressesToBlame)
     }
 
     @Test

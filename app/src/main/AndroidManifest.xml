@@ -37,6 +37,7 @@
         <package android:name="ru.sberdevices.startube" />
         <package android:name="io.gh.reisxd.tizentube.cobalt" />
         <package android:name="lite.tube" />
+        <package android:name="org.cygnusx1.electriceel.stable" />
         <package android:name="com.android.chrome" />
         <!-- Названия пакетов альтернативных YouTube-клиентов меняются; launcher-список
              позволяет найти только запускаемые ТВ-приложения и отобрать YouTube по имени. -->

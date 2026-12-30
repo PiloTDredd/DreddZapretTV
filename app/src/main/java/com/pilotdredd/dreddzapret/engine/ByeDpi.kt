@@ -16,8 +16,36 @@ class ByeDpi(private val ctx: Context, private val preferredPort: Int) {
     @Volatile var port: Int = preferredPort
         private set
 
+    /** Порт [SafeDns], куда движок переправляет DNS из туннеля. null — DNS идёт как есть. */
+    @Volatile var dnsPort: Int? = null
+    /** Просить сервер слать ответ кусками не больше этого (байт). Только для пробы TLS 1.2. */
+    @Volatile var mss: Int? = null
+    /** Вариант, с которым движок запущен сейчас. */
+    @Volatile var strategy: String = ""
+        private set
+    private var restartLast: (() -> Boolean)? = null
+
+    /** Перезапустить с тем же вариантом: после смены [protectPath]. */
+    fun restart(): Boolean = restartLast?.invoke() ?: false
+
     companion object {
         const val TAG = "byedpi"
+
+        /** Сокет LoopGuard: движок (и рабочий, и для подбора) выводит через него свои соединения из туннеля. */
+        @Volatile var protectPath: String? = null
+        /** Сколько соединений движок не принял, потому что кончились места: с включения обхода. */
+        val overflows = java.util.concurrent.atomic.AtomicInteger()
+
+        /**
+         * Обход применяем только к этим сайтам (и их поддоменам). Остальное, что открывают приложения YouTube —
+         * обновления с GitHub, перевод, SponsorBlock, — идёт без изменений: варианты обхода рвали эти соединения.
+         */
+        val HOSTS = listOf(
+            "youtube.com", "youtu.be", "youtube-nocookie.com", "youtubekids.com", "ytimg.com", "ggpht.com",
+            "googlevideo.com", "googleapis.com", "googleusercontent.com", "gstatic.com", "gvt1.com",
+        )
+
+        fun covers(host: String) = HOSTS.any { host == it || host.endsWith(".$it") }
 
         /** На этом устройстве нет TCP_MD5SIG: варианты с -S заведомо не работают. */
         @Volatile var noMd5 = false
@@ -49,11 +77,17 @@ class ByeDpi(private val ctx: Context, private val preferredPort: Int) {
     /** allowUdp=false — только TCP (для проверки); в VPN UDP нужен для DNS. */
     fun start(strategy: String, allowUdp: Boolean = false, dnsFakeTtl: Int? = null, onCrash: () -> Unit = {}): Boolean {
         stop()
+        this.strategy = strategy
+        restartLast = { start(strategy, allowUdp, dnsFakeTtl, onCrash) }
         port = freePort(preferredPort)
         if (port != preferredPort) AppLog.add(TAG, "порт $preferredPort занят, беру $port")
         val bin = File(ctx.applicationInfo.nativeLibraryDir, "libbyedpi.so").absolutePath
         val cmd = mutableListOf(bin, "-i", "127.0.0.1", "-p", port.toString())
         if (!allowUdp) cmd += "-U"
+        protectPath?.let { cmd += listOf("-P", it) }
+        dnsPort?.let { cmd += listOf("-J", it.toString()) }
+        mss?.let { cmd += listOf("-k", it.toString()) }
+        cmd += listOf("-G", ":" + HOSTS.joinToString(" "))
         // Буфер побольше: меньше системных вызовов на слабых приставках (видео 4K)
         cmd += listOf("-b", "65536")
         // DNS (UDP 53) — отдельной группой: фейки для него включаем, только если ответы подменяют,
@@ -67,13 +101,15 @@ class ByeDpi(private val ctx: Context, private val preferredPort: Int) {
             cmd += listOf("-An", "-Kt,h")
         }
         cmd += strategy.trim().split(Regex("""\s+""")).filter { it.isNotEmpty() }
-        AppLog.add(TAG, "start: ${cmd.drop(1).joinToString(" ")}")
+        // Список сайтов всегда один и тот же: в каждой строке лога он не нужен
+        AppLog.add(TAG, "start: ${cmd.drop(1).joinToString(" ").replace(" -G :" + HOSTS.joinToString(" "), "")}")
         val p = ProcessBuilder(cmd).redirectErrorStream(true).start()
         process = p
         Thread({
             try {
                 var notsent = false
                 var md5 = false
+                var poolFull = false
                 p.inputStream.bufferedReader().forEachLine {
                     // Старые ядра (Android 8–9) не отдают это поле: byedpi пишет строку на каждое соединение,
                     // работе не мешает, а лог забивает
@@ -88,6 +124,13 @@ class ByeDpi(private val ctx: Context, private val preferredPort: Int) {
                         noMd5 = true
                         md5 = true
                         return@forEachLine
+                    }
+                    // Кончились места под соединения: на каждое новое — строка, за минуту они вытесняют весь лог
+                    if (it.contains("pool is full")) {
+                        overflows.incrementAndGet()
+                        if (poolFull) return@forEachLine
+                        poolFull = true
+                        AppLog.add(TAG, "соединений больше, чем вмещает движок (дальше таких строк не пишу)")
                     }
                     AppLog.add(TAG, it)
                 }

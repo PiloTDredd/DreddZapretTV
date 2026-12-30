@@ -7,9 +7,15 @@ internal object ProbeDiagnostics {
 
     const val ADDRESS_FAILURE = "Настройку для видео нашёл, но часть адресов YouTube не отвечает. Проверь YouTube. Не открылся — перезагрузи роутер и повтори подбор, не помогло — пришли лог"
 
+    fun sameHostLog(host: String): String =
+        "$host не отвечает ни с одним почти рабочим вариантом: останавливаю перебор, оставляю лучший"
+
+    const val ADDRESSES_BUSY = "Часть адресов YouTube сейчас не отвечает, вариант обхода тут ни при чём. Оставил прежний. Подожди 10–20 минут и включи снова"
+
     fun warning(result: Tester.Result): String = when {
         result.ipBlocked -> CONNECTION_FAILURE
         result.addressLimited -> ADDRESS_FAILURE
+        result.addressesToBlame -> ADDRESSES_BUSY
         result.coreOk && result.videoOk > 0 && result.localOk == false -> LOCAL_CACHE_FAILURE
         else -> ""
     }

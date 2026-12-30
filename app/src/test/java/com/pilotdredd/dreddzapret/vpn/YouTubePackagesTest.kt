@@ -13,9 +13,10 @@ class YouTubePackagesTest {
             "com.liskovsoft.smarttubetv", "org.smarttube.stable", "org.smarttube.beta",
             "app.smarttube", "app.smarttube.fdroid",
             "ru.sberdevices.startube", "io.gh.reisxd.tizentube.cobalt", "lite.tube",
+            "org.cygnusx1.electriceel.stable",
         )
         expected.forEach { assertTrue(it, it in DzVpnService.YOUTUBE_APPS) }
-        assertEquals(20, DzVpnService.YOUTUBE_APPS.distinct().size)
+        assertEquals(21, DzVpnService.YOUTUBE_APPS.distinct().size)
         assertFalse("Browser must not enter release VPN", "com.android.chrome" in DzVpnService.YOUTUBE_APPS)
     }
 

@@ -15,6 +15,8 @@ object AppState {
     val autoStartEnabled = MutableStateFlow(false)
     /** Ручной подбор только что не нашёл рабочего варианта: при ближайшем включении сами не перебираем. */
     @Volatile var allTried = false
+    /** Только что законченный ручной подбор упёрся в этот адрес: служба покажет ту же причину. */
+    @Volatile var stuckOnHost: String? = null
     /** Варианты, про которые человек сказал «Видео не идёт»: по этой кнопке их больше не предлагаем. */
     val videoRejected: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 

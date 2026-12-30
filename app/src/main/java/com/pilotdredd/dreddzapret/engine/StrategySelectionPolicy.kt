@@ -5,9 +5,20 @@ internal object StrategySelectionPolicy {
     /** A local video cache may fail even when the YouTube UI and video hosts respond. */
     fun enoughForSearch(result: Tester.Result): Boolean = result.usable && result.imagesOk
 
-    /** Лучше искать нечего: открылось всё, включая видеосервер человека, а на старых Android — и по TLS 1.2. */
-    fun complete(result: Tester.Result): Boolean =
-        enoughForSearch(result) && result.localOk != false && result.tls12Ok != false
+    /** Лучше искать нечего: открылось всё, включая видеосервер человека. */
+    fun complete(result: Tester.Result): Boolean = enoughForSearch(result) && result.localOk != false
+
+    /**
+     * Часть адресов YouTube уже не принимает соединения. По логам после длинного перебора в таких сетях
+     * адресов отвечало ещё меньше (12 из 15 → 4 из 15), поэтому пробуем только самые удачные варианты.
+     */
+    fun addressesShaky(aliveShare: Int?): Boolean = aliveShare != null && aliveShare < SHAKY_SHARE
+    private const val SHAKY_SHARE = 85
+    /** Сколько вариантов пробуем в такой сети: сами при включении и по просьбе человека. */
+    const val SHAKY_AUTO_TRIES = 4
+    const val SHAKY_MANUAL_TRIES = 8
+    /** Столько вариантов подряд упёрлись в адреса — ручной подбор останавливаем. */
+    const val BLAMED_IN_ROW = 2
 
     /** Подходит, но не всё открылось: лучше уже искали, при каждом включении не повторяем. */
     fun needsSearchMark(result: Tester.Result): Boolean = enoughForSearch(result) && !complete(result)
@@ -28,6 +39,29 @@ internal object StrategySelectionPolicy {
         fun spend(result: Tester.Result): Boolean {
             if (result.quickRejected) quick++ else full++
             return full > LOCAL_CACHE_TRIES || quick >= QUICK_REJECT_TRIES
+        }
+    }
+
+    /** Столько почти рабочих вариантов упёрлись в один и тот же адрес — перебор останавливаем. */
+    const val SAME_HOST_TRIES = 4
+
+    /**
+     * По логам (TCL, Ростелеком) youtubei.googleapis.com молчал с 15 вариантами подряд, остальное открывалось,
+     * а перебор шёл до конца списка. Если адрес хоть раз ответил, считаем заново: дело может быть в варианте.
+     */
+    class SameHost {
+        private val count = mutableMapOf<String, Int>()
+        /** Адрес, в который упёрся перебор; null — ещё есть смысл искать. */
+        var stuckOn: String? = null
+            private set
+        /** Учесть проверенный вариант. true — дальше перебирать бесполезно. */
+        fun spend(result: Tester.Result): Boolean {
+            count.keys.filter(result::coreAnswered).forEach { count.remove(it) }
+            val host = result.onlyCoreFailed ?: return false
+            val n = (count[host] ?: 0) + 1
+            count[host] = n
+            if (n >= SAME_HOST_TRIES) stuckOn = host
+            return stuckOn != null
         }
     }
 

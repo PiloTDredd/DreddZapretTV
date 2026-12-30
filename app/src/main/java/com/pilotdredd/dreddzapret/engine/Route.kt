@@ -12,13 +12,18 @@ import java.util.concurrent.ConcurrentHashMap
  * Один и тот же и для автоподбора, и для включения: иначе подбор проверяет одни адреса,
  * а YouTube получает другие, и «рабочая» настройка не работает (так было в 0.1.1).
  */
-data class Route(val dns: List<String>, val fakeTtl: Int?) {
+data class Route(
+    val dns: List<String>, val fakeTtl: Int?,
+    /** Доля адресов YouTube, принимающих соединение, в процентах. null — не измеряли. */
+    val aliveShare: Int? = null,
+) {
 
     companion object {
         /** Если провайдер их режет — берём DNS самой сети. */
         private val PUBLIC_DNS = listOf("8.8.8.8", "1.1.1.1")
         /** Яндекс DNS — последний в очереди: нужен, когда остальные подменяют. */
         private val RESERVE_DNS = listOf("77.88.8.8")
+        private const val SAFE_ADDRESS = "8.8.8.8"
         /** null — без фейков; дальше TTL фейкового DNS-запроса (8 проверен на МГТС). */
         private val FAKE_TTLS = listOf(null, 8, 6, 4, 10)
 
@@ -32,6 +37,7 @@ data class Route(val dns: List<String>, val fakeTtl: Int?) {
             val cm = ctx.getSystemService(ConnectivityManager::class.java)
             val system = cm.getLinkProperties(cm.activeNetwork)?.dnsServers.orEmpty()
                 .filter { it is Inet4Address }.mapNotNull { it.hostAddress }
+            dpi.dnsPort = null
             val servers = (PUBLIC_DNS + system + RESERVE_DNS).distinct()
             for (ttl in FAKE_TTLS) {
                 if (!dpi.start(strategy, allowUdp = true, dnsFakeTtl = ttl, onCrash = onCrash)) error("движок не запустился")
@@ -41,23 +47,37 @@ data class Route(val dns: List<String>, val fakeTtl: Int?) {
                 }
                 for (s in servers) AppLog.add("dns", "$s${if (ttl != null) " (фейк $ttl)" else ""}: ${bad[s] ?: "ок"}")
                 val good = servers.filter { !bad.containsKey(it) }
-                if (good.isNotEmpty()) return Route(byAliveAddresses(dpi.port, good).take(2), ttl)
+                if (good.isNotEmpty()) {
+                    val (sorted, share) = byAliveAddresses(dpi.port, good)
+                    return Route(sorted.take(2), ttl, share)
+                }
             }
-            return null
+            // Подменяют всех: спрашиваем по зашифрованному каналу. Адрес сервера для приложений условный,
+            // настоящие запросы движок переправляет в SafeDns
+            AppLog.add("dns", "обычные DNS подменяются или молчат, пробую защищённый")
+            dpi.dnsPort = SafeDns.start() ?: return null
+            if (!dpi.start(strategy, allowUdp = true, onCrash = onCrash)) error("движок не запустился")
+            val bad = DnsProbe.check(dpi.port, SAFE_ADDRESS)
+            AppLog.add("dns", "защищённый DNS через движок: ${bad ?: "ок"}")
+            if (bad != null) { dpi.dnsPort = null; return null }
+            return Route(listOf(SAFE_ADDRESS), null, byAliveAddresses(dpi.port, listOf(SAFE_ADDRESS)).second)
         }
 
         /** Честный DNS может выдать адреса, которые провайдер закрыл целиком. Вперёд — те, у кого адреса живые. */
-        private fun byAliveAddresses(port: Int, servers: List<String>): List<String> {
-            if (servers.size < 2) return servers
+        private fun byAliveAddresses(port: Int, servers: List<String>): Pair<List<String>, Int?> {
             val share = ConcurrentHashMap<String, Int>()
+            val seen = ConcurrentHashMap.newKeySet<InetAddress>()
+            val seenAlive = ConcurrentHashMap.newKeySet<InetAddress>()
             parallel(servers) { s ->
                 val ips: List<InetAddress> = Tester.UI_HOSTS.flatMap { DnsProbe.query(port, s, it).take(2) }.distinct()
                 val alive = ConcurrentHashMap.newKeySet<InetAddress>()
                 parallel(ips) { if (Tester.alive(it)) alive += it }
+                seen += ips; seenAlive += alive
                 share[s] = if (ips.isEmpty()) 0 else alive.size * 100 / ips.size
                 AppLog.add("dns", "$s: живых адресов ${alive.size} из ${ips.size}")
             }
-            return servers.sortedByDescending { share[it] ?: 0 }
+            return servers.sortedByDescending { share[it] ?: 0 } to
+                (if (seen.isEmpty()) null else seenAlive.size * 100 / seen.size)
         }
 
         private fun <T> parallel(items: List<T>, f: (T) -> Unit) =
