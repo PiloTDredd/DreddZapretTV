@@ -16,6 +16,7 @@ import com.pilotdredd.dreddzapret.engine.StrategySelectionPolicy
 import com.pilotdredd.dreddzapret.engine.NetworkProfiles
 import com.pilotdredd.dreddzapret.ui.MainScreen
 import com.pilotdredd.dreddzapret.ui.UiState
+import com.pilotdredd.dreddzapret.update.HolidayPolicy
 import com.pilotdredd.dreddzapret.update.Updater
 import com.pilotdredd.dreddzapret.update.WhatsNewPolicy
 import com.pilotdredd.dreddzapret.engine.Route
@@ -29,6 +30,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.Calendar
 import java.util.concurrent.atomic.AtomicInteger
 
 class MainActivity : ComponentActivity() {
@@ -37,6 +39,7 @@ class MainActivity : ComponentActivity() {
     private val pickProgress = MutableStateFlow(0f)
     private var enableAfterPermission = false
     private var showWhatsNew by mutableStateOf(false)
+    private var greeting by mutableStateOf<HolidayPolicy.Greeting?>(null)
 
     private val vpnPermission = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -73,6 +76,7 @@ class MainActivity : ComponentActivity() {
                     update = update,
                     autoStart = autoStart,
                     showWhatsNew = showWhatsNew,
+                    greeting = greeting,
                 ),
                 onToggle = { toggle() },
                 onPick = { autopick(enableAfter = false) },
@@ -85,12 +89,17 @@ class MainActivity : ComponentActivity() {
                     WhatsNewTracker.acknowledge(this)
                     showWhatsNew = false
                 },
+                onGreetingDismissed = {
+                    GreetingTracker.markSeen(this, it)
+                    greeting = null
+                },
             )
         }
     }
 
     override fun onResume() {
         super.onResume()
+        greeting = GreetingTracker.toShow(this)
         // Каждый раз, когда приложение на экране: на ТВ его редко закрывают совсем, и onCreate не повторяется
         lifecycleScope.launch { Updater.check(this@MainActivity) }
         // Вернулись из настроек «Установка неизвестных приложений» — продолжаем обновление
@@ -324,6 +333,18 @@ private object WhatsNewTracker {
         ctx.getSharedPreferences("dz", Context.MODE_PRIVATE).edit()
             .putString(KEY, BuildConfig.VERSION_NAME).apply()
     }
+}
+
+/** Отдельный файл настроек: по ключам в «dz» [WhatsNewTracker] отличает обновление от новой установки. */
+private object GreetingTracker {
+    private const val KEY = "seen"
+    private fun prefs(ctx: Context) = ctx.getSharedPreferences("greetings", Context.MODE_PRIVATE)
+    private fun seen(ctx: Context) = prefs(ctx).getStringSet(KEY, null).orEmpty()
+
+    fun toShow(ctx: Context) = HolidayPolicy.toShow(Calendar.getInstance(), seen(ctx))
+
+    fun markSeen(ctx: Context, greeting: HolidayPolicy.Greeting) =
+        prefs(ctx).edit().putStringSet(KEY, seen(ctx) + greeting.key).apply()
 }
 
 const val DONATE_URL = "https://pay.cloudtips.ru/p/129557e1"

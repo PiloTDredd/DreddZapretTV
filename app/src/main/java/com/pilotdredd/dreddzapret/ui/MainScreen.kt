@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.pilotdredd.dreddzapret.R
 import com.pilotdredd.dreddzapret.Status
+import com.pilotdredd.dreddzapret.update.HolidayPolicy
 import com.pilotdredd.dreddzapret.update.Updater
 
 // Палитра в стиле роликов PILOTDREDD: тёмно-синий, синее и оранжевое свечение
@@ -70,6 +71,8 @@ data class UiState(
     val update: Updater.State = Updater.State.Idle,
     val autoStart: Boolean = false,
     val showWhatsNew: Boolean = false,
+    /** Новогоднее поздравление, если его ещё не видели */
+    val greeting: HolidayPolicy.Greeting? = null,
 )
 
 @Composable
@@ -83,12 +86,15 @@ fun MainScreen(
     onSettings: () -> Unit = {},
     onAutoStartChange: (Boolean) -> Unit = {},
     onWhatsNewDismissed: () -> Unit = {},
+    onGreetingDismissed: (HolidayPolicy.Greeting) -> Unit = {},
 ) {
     var showLog by remember { mutableStateOf(false) }
     var showQr by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
     val powerFocus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { runCatching { powerFocus.requestFocus() } }
+    val greeting = s.greeting.takeIf { !s.showWhatsNew }
+    // Пока открыто поздравление, кнопки ещё нет: фокус отдаём, когда она появится
+    LaunchedEffect(greeting == null) { if (greeting == null) runCatching { powerFocus.requestFocus() } }
 
     Box(
         Modifier
@@ -111,6 +117,11 @@ fun MainScreen(
                 ),
                 radius = size.maxDimension * 0.5f, center = Offset(size.width * 0.9f, size.height * 0.95f)
             )
+        }
+        // Поздравление закрывает весь экран: главный под ним не рисуем, иначе его анимации зря грузят приставку
+        if (greeting != null) {
+            NewYearGreeting(greeting, onClose = onGreetingDismissed)
+            return@Box
         }
         val festive = isSnowSeason()
         if (festive) Snowfall()

@@ -242,6 +242,10 @@ object Tester {
     /** Адрес не закрыт провайдером: отвечает без обхода на незаблокированное имя. */
     fun alive(ip: InetAddress) = request("www.google.com", ip, Proxy.NO_PROXY) != null
 
+    /** Пускает ли этот адрес на сайт YouTube через движок с текущим вариантом. */
+    fun opensYouTube(socksPort: Int, ip: InetAddress) =
+        probe(CORE.first(), ip, Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", socksPort))) {} != null
+
     /** Находим до 3 живых адресов Google. */
     private suspend fun findAliveIps(extra: List<InetAddress>): List<InetAddress> = coroutineScope {
         val candidates = (resolveAll("www.google.com").take(4) + extra + UI_HOSTS.flatMap { resolveAll(it) }).distinct().take(12)
@@ -294,6 +298,8 @@ object Tester {
     suspend fun resolve(socksPort: Int, route: Route): Map<String, List<InetAddress>> = coroutineScope {
         dnsPort = socksPort
         dnsServer = route.dns.first()
+        // Объезд уже нашёл адреса, которые отвечают на имя YouTube: видеосерверы проверяем на них же
+        if (route.detour.isNotEmpty()) aliveIps = route.detour.take(3)
         UI_HOSTS.map { h ->
             async(Dispatchers.IO) { h to DnsProbe.query(socksPort, route.dns.first(), h).take(MAX_IPS) }
         }.awaitAll().toMap().also { m ->

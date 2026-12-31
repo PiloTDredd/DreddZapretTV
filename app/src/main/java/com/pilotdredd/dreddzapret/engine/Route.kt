@@ -16,6 +16,8 @@ data class Route(
     val dns: List<String>, val fakeTtl: Int?,
     /** Доля адресов YouTube, принимающих соединение, в процентах. null — не измеряли. */
     val aliveShare: Int? = null,
+    /** Живые адреса Google, через которые идут сайт, API и превью, если свои адреса YouTube закрыты. */
+    val detour: List<InetAddress> = emptyList(),
 ) {
 
     companion object {
@@ -23,6 +25,7 @@ data class Route(
         private val PUBLIC_DNS = listOf("8.8.8.8", "1.1.1.1")
         /** Яндекс DNS — последний в очереди: нужен, когда остальные подменяют. */
         private val RESERVE_DNS = listOf("77.88.8.8")
+        private const val MAX_DETOUR_TRIES = 12
         private const val SAFE_ADDRESS = "8.8.8.8"
         /** null — без фейков; дальше TTL фейкового DNS-запроса (8 проверен на МГТС). */
         private val FAKE_TTLS = listOf(null, 8, 6, 4, 10)
@@ -38,6 +41,7 @@ data class Route(
             val system = cm.getLinkProperties(cm.activeNetwork)?.dnsServers.orEmpty()
                 .filter { it is Inet4Address }.mapNotNull { it.hostAddress }
             dpi.dnsPort = null
+            dpi.detour = null
             val servers = (PUBLIC_DNS + system + RESERVE_DNS).distinct()
             for (ttl in FAKE_TTLS) {
                 if (!dpi.start(strategy, allowUdp = true, dnsFakeTtl = ttl, onCrash = onCrash)) error("движок не запустился")
@@ -49,7 +53,8 @@ data class Route(
                 val good = servers.filter { !bad.containsKey(it) }
                 if (good.isNotEmpty()) {
                     val (sorted, share) = byAliveAddresses(dpi.port, good)
-                    return Route(sorted.take(2), ttl, share)
+                    val route = Route(sorted.take(2), ttl, share)
+                    return withDetour(route, dpi, strategy, onCrash)
                 }
             }
             // Подменяют всех: спрашиваем по зашифрованному каналу. Адрес сервера для приложений условный,
@@ -60,7 +65,37 @@ data class Route(
             val bad = DnsProbe.check(dpi.port, SAFE_ADDRESS)
             AppLog.add("dns", "защищённый DNS через движок: ${bad ?: "ок"}")
             if (bad != null) { dpi.dnsPort = null; return null }
-            return Route(listOf(SAFE_ADDRESS), null, byAliveAddresses(dpi.port, listOf(SAFE_ADDRESS)).second)
+            val route = Route(listOf(SAFE_ADDRESS), null, byAliveAddresses(dpi.port, listOf(SAFE_ADDRESS)).second)
+            return withDetour(route, dpi, strategy, onCrash)
+        }
+
+        /** Часть адресов YouTube закрыта: если другие адреса Google живы, пускаем сайт, API и превью через них. */
+        private fun withDetour(route: Route, dpi: ByeDpi, strategy: String, onCrash: () -> Unit): Route {
+            if (!StrategySelectionPolicy.addressesShaky(route.aliveShare)) return route
+            val candidates = route.dns.flatMap { DnsProbe.query(dpi.port, it, "www.google.com") }.distinct().take(MAX_DETOUR_TRIES)
+            var live = candidates
+            // Дважды: адрес, который отвечает через раз, для объезда не годится
+            repeat(2) {
+                val ok = ConcurrentHashMap.newKeySet<InetAddress>()
+                parallel(live) { if (Tester.alive(it)) ok += it }
+                live = live.filter { it in ok }
+            }
+            if (live.isEmpty()) {
+                AppLog.add("dns", "объезд: живых адресов Google нет (${candidates.size} проверено)")
+                return route
+            }
+            // На нейтральное имя отвечают многие адреса, на имя YouTube — единицы. Не пустил никто — виноват может
+            // быть вариант обхода: оставляем все живые, дальше разберётся подбор
+            val open = ConcurrentHashMap.newKeySet<InetAddress>()
+            parallel(live) { if (Tester.opensYouTube(dpi.port, it)) open += it }
+            val chosen = live.filter { it in open }.ifEmpty { live }
+            val closed = (Tester.UI_HOSTS + "redirector.googlevideo.com")
+                .flatMap { h -> route.dns.flatMap { DnsProbe.query(dpi.port, it, h) } }.mapNotNull { it.hostAddress }
+            AppLog.add("dns", "отвечает ${route.aliveShare}% адресов YouTube: сайт и превью веду через ${chosen.first().hostAddress}" +
+                if (open.isEmpty()) " (с этим вариантом пока не открылся)" else " (пустили ${open.size} из ${live.size})")
+            dpi.detour = ByeDpi.Detour(chosen.first().hostAddress ?: return route, closed)
+            if (!dpi.start(strategy, allowUdp = true, dnsFakeTtl = route.fakeTtl, onCrash = onCrash)) error("движок не запустился")
+            return route.copy(detour = chosen)
         }
 
         /** Честный DNS может выдать адреса, которые провайдер закрыл целиком. Вперёд — те, у кого адреса живые. */

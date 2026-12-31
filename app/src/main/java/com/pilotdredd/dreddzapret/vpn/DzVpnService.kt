@@ -208,7 +208,7 @@ class DzVpnService : VpnService() {
      */
     private fun tryTls12(fd: ParcelFileDescriptor, ips: Map<String, List<java.net.InetAddress>>) {
         val strategy = dpi?.strategy ?: return
-        val trial = ByeDpi(this, TRIAL_PORT)
+        val trial = ByeDpi(this, TRIAL_PORT).also { it.detour = dpi?.detour }
         try {
             for (mss in listOf(88, 200, 536)) {
                 if (tun !== fd) return

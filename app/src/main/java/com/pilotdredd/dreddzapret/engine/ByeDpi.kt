@@ -18,6 +18,8 @@ class ByeDpi(private val ctx: Context, private val preferredPort: Int) {
 
     /** Порт [SafeDns], куда движок переправляет DNS из туннеля. null — DNS идёт как есть. */
     @Volatile var dnsPort: Int? = null
+    /** Объезд: соединения с закрытыми адресами YouTube движок открывает к живому адресу Google. */
+    @Volatile var detour: Detour? = null
     /** Просить сервер слать ответ кусками не больше этого (байт). Только для пробы TLS 1.2. */
     @Volatile var mss: Int? = null
     /** Вариант, с которым движок запущен сейчас. */
@@ -27,6 +29,11 @@ class ByeDpi(private val ctx: Context, private val preferredPort: Int) {
 
     /** Перезапустить с тем же вариантом: после смены [protectPath]. */
     fun restart(): Boolean = restartLast?.invoke() ?: false
+
+    /** Приложения помнят старые адреса и наш DNS могут не спросить, поэтому подменяем не имя, а само соединение. */
+    data class Detour(val live: String, val closed: List<String>) {
+        fun arg() = "$live=${closed.filter { it != live }.distinct().joinToString(",")}"
+    }
 
     companion object {
         const val TAG = "byedpi"
@@ -86,6 +93,7 @@ class ByeDpi(private val ctx: Context, private val preferredPort: Int) {
         if (!allowUdp) cmd += "-U"
         protectPath?.let { cmd += listOf("-P", it) }
         dnsPort?.let { cmd += listOf("-J", it.toString()) }
+        detour?.let { cmd += listOf("-9", it.arg()) }
         mss?.let { cmd += listOf("-k", it.toString()) }
         cmd += listOf("-G", ":" + HOSTS.joinToString(" "))
         // Буфер побольше: меньше системных вызовов на слабых приставках (видео 4K)
@@ -102,7 +110,7 @@ class ByeDpi(private val ctx: Context, private val preferredPort: Int) {
         }
         cmd += strategy.trim().split(Regex("""\s+""")).filter { it.isNotEmpty() }
         // Список сайтов всегда один и тот же: в каждой строке лога он не нужен
-        AppLog.add(TAG, "start: ${cmd.drop(1).joinToString(" ").replace(" -G :" + HOSTS.joinToString(" "), "")}")
+        AppLog.add(TAG, "start: ${cmd.drop(1).joinToString(" ").replace(" -G :" + HOSTS.joinToString(" "), "").replace(Regex("(-9 [0-9.]+)=\\S+"), "$1")}")
         val p = ProcessBuilder(cmd).redirectErrorStream(true).start()
         process = p
         Thread({

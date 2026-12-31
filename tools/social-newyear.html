@@ -1,0 +1,41 @@
+<!doctype html><meta charset="utf-8">
+<!-- Новогодняя обложка для GitHub, 1280×640. Снимок: chrome --headless=new --allow-file-access-from-files
+     --hide-scrollbars --window-size=1280,640 --virtual-time-budget=3000 --screenshot=docs/social-preview-newyear.png tools/social-newyear.html -->
+<style>
+*{margin:0;box-sizing:border-box}
+body{width:1280px;height:640px;overflow:hidden;position:relative;font-family:"Segoe UI",sans-serif;color:#fff;
+ background:radial-gradient(circle at 12% 0,#1c3a86 0,transparent 45%),radial-gradient(circle at 82% 60%,#6a3a1c88 0,transparent 48%),linear-gradient(120deg,#0d1836,#070b18 60%,#1b1838)}
+canvas,.a{position:absolute}canvas{left:0;top:0}
+.logo{left:64px;top:104px;width:104px;height:104px;border-radius:27px;background:linear-gradient(135deg,#ff8a1f,#ffb547);color:#060b1c;font:900 66px/100px "Segoe UI Black";text-align:center}
+.hat{left:98px;top:50px}
+h1{left:62px;top:226px;font:900 53px/64px "Segoe UI Black";white-space:nowrap}
+.tv{left:468px;top:238px;width:70px;height:46px;border-radius:10px;background:linear-gradient(135deg,#ff8a1f,#ffb547);color:#060b1c;font:900 33px/43px "Segoe UI Black";text-align:center}
+.ny{left:64px;top:304px;font:900 41px/60px "Segoe UI Black";background:linear-gradient(#ffd97d,#ff9a3d);-webkit-background-clip:text;color:transparent;white-space:nowrap}
+.s{left:65px;top:380px;font:600 29px/39px "Segoe UI Semibold";color:#d6dceb}
+.o{left:65px;top:474px;font-size:21px;color:#ffa53c}.m{left:65px;font-size:19px;color:#a0a8bf}
+.set{left:572px;top:128px;width:660px;height:380px;border-radius:16px;background:#0c0e16;border:1.5px solid #ffffff66;box-shadow:0 16px 50px #000b,0 0 90px #ffb54733}
+.set img{position:absolute;left:9px;top:9px;width:639px;height:359px;border-radius:6px}
+.leg{left:884px;top:508px;width:36px;height:34px;background:#1c2234}.foot{left:782px;top:540px;width:240px;height:12px;border-radius:6px;background:#1c2234}
+</style><body>
+<canvas id="b" width="1280" height="640"></canvas>
+<div class="a leg"></div><div class="a foot"></div><div class="a set"><img src="../docs/tv-newyear.png"></div>
+<div class="a logo">D</div>
+<svg class="a hat" width="116" height="84" viewBox="0 0 116 84"><path d="M14 60C22 22 52 2 88 14c10 4 14 16 14 28-10-10-18-10-22-6 2 8 4 16 6 24z" fill="#e5383b"/><path d="M60 12c12 4 18 14 20 24 2 8 4 16 6 24H66C68 42 68 26 60 12z" fill="#b5202a"/><rect x="6" y="54" width="90" height="20" rx="10" fill="#fff"/><circle cx="102" cy="46" r="11" fill="#fff"/></svg>
+<h1 class="a">DREDDZAPRET</h1><div class="a tv">TV</div>
+<div class="a ny">С Новым 2027 годом!</div>
+<div class="a s">YouTube на телевизоре<br>без тормозов</div>
+<div class="a o">одна кнопка · автоподбор · 4K</div>
+<div class="a m" style="top:507px">Android TV · бесплатно</div><div class="a m" style="top:572px">github.com/PiloTDredd</div>
+<canvas id="f" width="1280" height="640"></canvas>
+<script>
+let q=7;const R=()=>(q=q*16807%2147483647)/2147483647,C=['#ff5d5d','#ffd84d','#4dff9a','#5db0ff','#ff9a3d','#e08cff'];
+let g=b.getContext('2d');
+function fire(x,y,r,c){for(let k of[1,.62])for(let i=0;i<22;i++){let a=(i+(k<1?.5:0))/22*6.283,X=Math.cos(a)*r*k,Y=Math.sin(a)*r*k;
+ let l=g.createLinearGradient(x+X*.45,y+Y*.45,x+X,y+Y);l.addColorStop(0,c+'00');l.addColorStop(1,c+'cc');g.strokeStyle=l;g.lineWidth=2;g.beginPath();g.moveTo(x+X*.45,y+Y*.45);g.lineTo(x+X,y+Y);g.stroke();
+ g.fillStyle=k<1?'#fff':c;g.beginPath();g.arc(x+X,y+Y,2.6,0,7);g.fill()}}
+fire(420,132,74,C[1]);fire(300,170,42,C[3]);fire(1216,560,58,C[5]);fire(610,570,48,C[0]);
+g=f.getContext('2d');
+for(let i=0;i<95;i++){let x=R()*1280,y=60+R()*580;if(x>570&&x<1234&&y>126&&y<510)continue;if(x<560&&y>215&&y<600)continue;g.fillStyle='rgba(255,255,255,'+(.3+R()*.55)+')';g.beginPath();g.arc(x,y,1.2+R()*2.8,0,7);g.fill()}
+for(let s=0;s<8;s++){let x0=s*160,P=t=>[x0+160*t,-4+4*38*t*(1-t)];g.strokeStyle='#4b5570';g.lineWidth=2;g.beginPath();for(let t=0;t<=1.01;t+=.05)g.lineTo(...P(t));g.stroke();
+ for(let j=0;j<7;j++){let[x,y]=P((j+.5)/7),c=C[(s*7+j)%6];y+=6;let r=g.createRadialGradient(x,y,0,x,y,24);r.addColorStop(0,c+'99');r.addColorStop(1,c+'00');g.fillStyle=r;g.fillRect(x-24,y-24,48,48);g.fillStyle=c;g.beginPath();g.arc(x,y,6,0,7);g.fill();g.fillStyle='#fffc';g.beginPath();g.arc(x-2,y-2,1.8,0,7);g.fill()}}
+</script>
