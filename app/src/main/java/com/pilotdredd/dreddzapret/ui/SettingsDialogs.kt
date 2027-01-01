@@ -99,11 +99,12 @@ internal fun WhatsNewDialog(onClose: () -> Unit) {
                 .padding(horizontal = 30.dp, vertical = 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Text("Что нового в 2.5", color = Text1, fontSize = 24.sp)
+            Text("Что нового в 2.5.1", color = Text1, fontSize = 24.sp)
             Spacer(Modifier.height(14.dp))
             Text(
-                "• Если провайдер закрыл часть адресов YouTube, сайт и превью идут через рабочий адрес Google.\n\n" +
-                    "• Новогоднее поздравление 🎄",
+                "• Если адрес YouTube перестал отвечать, сайт и превью сразу переходят на запасной адрес Google.\n\n" +
+                    "• Подбор в первую очередь смотрит на видео, а не на аватарки каналов.\n\n" +
+                    "• «Видео не идёт» подскажет, если дело не в варианте обхода.",
                 color = Text1, fontSize = 15.sp, textAlign = TextAlign.Start
             )
             Spacer(Modifier.height(20.dp))

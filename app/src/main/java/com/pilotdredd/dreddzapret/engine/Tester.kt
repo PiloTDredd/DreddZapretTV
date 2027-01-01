@@ -75,8 +75,12 @@ object Tester {
         val onlyCoreFailed: String? get() =
             if (videoOk > 0 && imagesOk) CORE.filter { it in failed }.singleOrNull() else null
         fun coreAnswered(host: String) = videoOk > 0 && host !in failed
-        /** Сначала — чтобы YouTube работал, потом превью, потом число видеосерверов, потом остальное. */
-        val score get() = (if (usable) 1000 else 0) + (if (imagesOk) 500 else 0) + (if (localOk == true) 300 else 0) + videoOk * 100 + ok
+        /** YouTube открывается, но видеосервер человека не принимает даже TCP-соединение: вариант обхода на это не влияет. */
+        val localUnreachable get() = usable && localOk == false &&
+            failed.any { it.endsWith(".googlevideo.com") && it in unreachable }
+        /** Сначала — чтобы YouTube работал, потом видеосервер человека, потом превью, потом остальное.
+         * По логу Яндекс ТВ вариант с молчащим видеосервером побеждал рабочий из-за одних аватарок. */
+        val score get() = (if (usable) 1000 else 0) + (if (localOk == true) 600 else 0) + (if (imagesOk) 500 else 0) + videoOk * 100 + ok
     }
 
     /** Имена видеосерверов: фильтру важно только имя *.googlevideo.com. */
@@ -344,7 +348,10 @@ object Tester {
                     h == node?.first -> node.second
                     else -> ui?.get(h) ?: resolveAll(h).take(3)
                 }
-                h to checkHost(h, ips, proxy, attempts, connFails, unreachable)
+                // Видеосервер человека — обычно один адрес, и он изредка молчит сам по себе (3 раза из 24 на МГТС,
+                // 02.01.2027, с любым вариантом). По одной неудаче вариант не бракуем
+                h to (checkHost(h, ips, proxy, attempts, connFails, unreachable) ||
+                    (h == node?.first && h !in unreachable && checkHost(h, ips, proxy, attempts, connFails, unreachable)))
             }
         }.awaitAll()
         val failed = res.filter { !it.second }.map { it.first }

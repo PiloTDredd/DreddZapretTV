@@ -12,6 +12,10 @@ internal object ProbeDiagnostics {
 
     const val ADDRESSES_BUSY = "Часть адресов YouTube сейчас не отвечает, вариант обхода тут ни при чём. Оставил прежний. Подожди 10–20 минут и включи снова"
 
+    const val LOCAL_UNREACHABLE = "Видеосервер провайдера сейчас не принимает соединения, вариант обхода тут ни при чём. Оставил прежний. Подожди 10–20 минут или перезагрузи роутер"
+
+    const val APP_BYPASSES = "YouTube почти не обращался к обходу. Закрой YouTube полностью и открой снова. Не помогло — напиши нам, в каком приложении смотришь"
+
     fun warning(result: Tester.Result): String = when {
         result.ipBlocked -> CONNECTION_FAILURE
         result.addressLimited -> ADDRESS_FAILURE

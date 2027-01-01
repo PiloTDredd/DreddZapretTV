@@ -1,5 +1,26 @@
---- a/extend.c	2026-12-30 20:33:36.459588500 +0300
-+++ b/extend.c	2026-12-30 20:33:36.491483500 +0300
+--- a/conev.h
++++ b/conev.h
+@@ -106,6 +106,9 @@
+     const char *restore_orig;
+     size_t restore_orig_len;
+     unsigned int part_sent;
++    // DreddZapret: address the connection really went to; retries of this client
++    uint32_t real_addr;
++    int detour_tries;
+ };
+ 
+ struct poolhd {
+--- a/extend.c
++++ b/extend.c
+@@ -196,7 +196,7 @@
+ }
+ 
+ 
+-static int reconnect(struct poolhd *pool, struct eval *val)
++int reconnect(struct poolhd *pool, struct eval *val)
+ {
+     assert(val->flag == FLAG_CONN);
+     struct eval *client = val->pair;
 @@ -239,6 +239,19 @@
  }
  
@@ -38,8 +59,19 @@
      if (!dp) {
          LOG(LOG_E, "drop connection\n");
          return -1;
---- a/main.c	2026-12-30 20:33:36.461584000 +0300
-+++ b/main.c	2026-12-30 20:33:36.491483500 +0300
+--- a/extend.h
++++ b/extend.h
+@@ -8,6 +8,8 @@
+ 
+ int socket_mod(int fd);
+ 
++int reconnect(struct poolhd *pool, struct eval *val);
++
+ int connect_hook(struct poolhd *pool, struct eval *val, 
+         const union sockaddr_u *dst, evcb_t next);
+         
+--- a/main.c
++++ b/main.c
 @@ -195,6 +195,10 @@
      {"connect-to",    1, 0, 'C'}, //
      {"rst",           0, 0, '0'}, //
@@ -51,7 +83,7 @@
      {"cache-merge",   1, 0, '/'},
      {0}
  };
-@@ -1307,6 +1311,79 @@
+@@ -1307,6 +1311,82 @@
              params.protect_path = optarg;
              break;
          #endif
@@ -94,36 +126,39 @@
 +                params.recv_mss = val;
 +            break;
 +            
-+        case '9': { // live=closed,closed,...
++        case '9': { // live,live=closed,closed=known,known
 +            char ip[INET_ADDRSTRLEN];
-+            const char *p = optarg;
-+            for (int i = 0; *p; i++) {
-+                size_t len = strcspn(p, i ? "," : "=");
++            uint32_t **lists[] = { 
++                &params.detour_to, &params.detour_from, &params.detour_known };
++            int *counts[] = { 
++                &params.detour_to_n, &params.detour_from_n, &params.detour_known_n };
++            int part = 0;
++            for (const char *p = optarg; *p && !invalid; ) {
++                size_t len = strcspn(p, ",=");
 +                struct in_addr a;
 +                if (len >= sizeof(ip)) {
 +                    invalid = 1;
 +                    break;
 +                }
-+                memcpy(ip, p, len);
-+                ip[len] = 0;
-+                if (inet_pton(AF_INET, ip, &a) != 1) {
-+                    invalid = 1;
-+                    break;
-+                }
-+                if (!i) {
-+                    params.detour_to = a.s_addr;
-+                }
-+                else {
-+                    uint32_t *f = realloc(params.detour_from, 
-+                        sizeof(*f) * (params.detour_from_n + 1));
-+                    if (!f) {
++                if (len) {
++                    memcpy(ip, p, len);
++                    ip[len] = 0;
++                    if (inet_pton(AF_INET, ip, &a) != 1) {
++                        invalid = 1;
++                        break;
++                    }
++                    if (detour_add(lists[part], counts[part], a.s_addr)) {
 +                        return -1;
 +                    }
-+                    f[params.detour_from_n++] = a.s_addr;
-+                    params.detour_from = f;
 +                }
 +                p += len;
++                if (*p == '=' && ++part > 2) {
++                    invalid = 1;
++                }
 +                if (*p) p++;
++            }
++            if (!params.detour_to_n) {
++                invalid = 1;
 +            }
 +            break;
 +        }
@@ -131,9 +166,9 @@
          case 0:
              break;
              
---- a/params.h	2026-12-30 20:33:36.464574000 +0300
-+++ b/params.h	2026-12-30 20:33:36.498460700 +0300
-@@ -174,6 +174,17 @@
+--- a/params.h
++++ b/params.h
+@@ -174,6 +174,22 @@
      int need_free_n;
      
      const char *protect_path;
@@ -144,33 +179,118 @@
 +    uint16_t dns_port;
 +    // DreddZapret: ask servers to answer in segments of this size, 0 - off
 +    int recv_mss;
-+    // DreddZapret: connections to closed addresses go to a live one
-+    uint32_t detour_to;
++    // DreddZapret: connections to closed addresses go to a live one.
++    // An address of known or of a Google front becomes closed when it does not accept a connection
++    uint32_t *detour_to;
++    int detour_to_n;
++    int detour_cur;
 +    uint32_t *detour_from;
 +    int detour_from_n;
++    uint32_t *detour_known;
++    int detour_known_n;
      bool daemonize;
      const char *pid_file;
      int pid_fd;
---- a/proxy.c	2026-12-30 20:33:36.465570900 +0300
-+++ b/proxy.c	2026-12-30 20:33:36.493477300 +0300
-@@ -483,7 +483,15 @@
+--- a/proxy.c
++++ b/proxy.c
+@@ -477,13 +477,95 @@
+ }
+ 
+ 
++// DreddZapret
++static bool detour_has(const uint32_t *list, int n, uint32_t ip)
++{
++    for (int i = 0; i < n; i++) {
++        if (list[i] == ip) return 1;
++    }
++    return 0;
++}
++
++
++int detour_add(uint32_t **list, int *n, uint32_t ip)
++{
++    if (detour_has(*list, *n, ip)) {
++        return 0;
++    }
++    uint32_t *l = realloc(*list, sizeof(*l) * (*n + 1));
++    if (!l) {
++        uniperror("realloc");
++        return -1;
++    }
++    l[(*n)++] = ip;
++    *list = l;
++    return 0;
++}
++
++
++// Common Google fronts: each of them answers for any Google site. 
++// Video servers live in other networks
++static bool is_front(uint32_t ip)
++{
++    uint32_t h = ntohl(ip);
++    return (h & 0xfffff000) == 0x8efb9000 // 142.251.144.0/20
++        || (h & 0xfffff800) == 0xacd97000 // 172.217.112.0/21
++        || (h & 0xfffffe00) == 0xc0b22800; // 192.178.40.0/23
++}
++
++
++// The address did not accept a connection: try the same one through a live address
++static int detour_retry(struct poolhd *pool, struct eval *val)
++{
++    if (!params.detour_to_n || val->flag != FLAG_CONN 
++            || val->addr.sa.sa_family != AF_INET 
++            || val->addr.in.sin_port != htons(443)) {
++        return -1;
++    }
++    uint32_t dst = val->addr.in.sin_addr.s_addr;
++    if (!is_front(dst) 
++            && !detour_has(params.detour_known, params.detour_known_n, dst)
++            && !detour_has(params.detour_from, params.detour_from_n, dst)) {
++        return -1;
++    }
++    struct eval *client = val->pair;
++    if (client->detour_tries >= params.detour_to_n) {
++        return -1;
++    }
++    // Parallel connections fail together: move on only once
++    if (val->real_addr == params.detour_to[params.detour_cur]) {
++        params.detour_cur = (params.detour_cur + 1) % params.detour_to_n;
++    }
++    uint32_t next = params.detour_to[params.detour_cur];
++    if (next == val->real_addr) {
++        return -1;
++    }
++    if (detour_add(&params.detour_from, &params.detour_from_n, dst)) {
++        return -1;
++    }
++    client->detour_tries++;
++    union sockaddr_u to = val->addr;
++    to.in.sin_addr.s_addr = next;
++    LOG(LOG_E, "detour: %s -> %s\n", 
++        straddr(val->addr).s, straddr(to).s);
++    return reconnect(pool, val);
++}
++
++
+ int create_conn(struct poolhd *pool,
+         struct eval *val, 
+         const union sockaddr_u *src,
          const union sockaddr_u *dst, evcb_t next)
  {
      union sockaddr_u addr = *dst;
 -    
 +    // DreddZapret
 +    if (addr.sa.sa_family == AF_INET && addr.in.sin_port == htons(443)) {
-+        for (int i = 0; i < params.detour_from_n; i++) {
-+            if (addr.in.sin_addr.s_addr == params.detour_from[i]) {
-+                addr.in.sin_addr.s_addr = params.detour_to;
-+                break;
-+            }
++        if (detour_has(params.detour_from, params.detour_from_n, addr.in.sin_addr.s_addr)) {
++            addr.in.sin_addr.s_addr = params.detour_to[params.detour_cur];
 +        }
 +    }
++    // remote_sock may turn addr into IPv6
++    uint32_t real_addr = addr.sa.sa_family == AF_INET ? addr.in.sin_addr.s_addr : 0;
      int sfd = remote_sock(src, &addr, SOCK_STREAM);
      if (sfd < 0) {
          return -1;
-@@ -500,6 +508,13 @@
+@@ -500,6 +582,13 @@
          close(sfd);
          return -1;
      }
@@ -184,7 +304,15 @@
      #ifdef TCP_FASTOPEN_CONNECT
      int yes = 1;
      if (params.tfo && setsockopt(sfd, IPPROTO_TCP,
-@@ -855,8 +870,16 @@
+@@ -547,6 +636,7 @@
+     pair->addr = *dst;
+     #endif
+     pair->flag = FLAG_CONN;
++    pair->real_addr = real_addr;
+     val->cb = &on_ignore;
+     return 0;
+ }
+@@ -855,8 +945,16 @@
                  return -1;
              }
              if (!pair->addr.in.sin_port) {
@@ -201,7 +329,7 @@
                  }
                  if (params.baddr.sa.sa_family != addr.sa.sa_family) {
                      return -1;
-@@ -864,7 +887,7 @@
+@@ -864,7 +962,7 @@
                  LOG(LOG_S, "udp addr: fd=%d, addr=%s:%d\n", 
                      val->fd, straddr(addr).s, ntohs(addr.in.sin_port));
                      
@@ -210,7 +338,7 @@
                      uniperror("connect");
                      return -1;
                  }
-@@ -873,6 +896,9 @@
+@@ -873,6 +971,9 @@
              ns = udp_hook(pair, data + offs, n - offs, &pair->addr);
          }
          else {
@@ -220,3 +348,24 @@
              map_fix(&addr, 0);
              memset(buff->data, 0, S_SIZE_I6);
              
+@@ -1044,6 +1145,9 @@
+         case ECONNREFUSED:
+         case ETIMEDOUT:
+         case EHOSTUNREACH:
++            if (detour_retry(pool, val) == 0) { // DreddZapret
++                return 0;
++            }
+             if (on_connerr(pool, val) == 0) {
+                 return 0;
+             }
+--- a/proxy.h
++++ b/proxy.h
+@@ -88,6 +88,8 @@
+ 
+ int resp_error(int fd, int e, int flag);
+ 
++int detour_add(uint32_t **list, int *n, uint32_t ip);
++
+ int create_conn(struct poolhd *pool,
+         struct eval *val, const union sockaddr_u *src, const union sockaddr_u *dst, evcb_t next);
+ 

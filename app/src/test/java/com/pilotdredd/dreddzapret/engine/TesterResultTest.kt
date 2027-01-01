@@ -20,6 +20,31 @@ class TesterResultTest {
         assertTrue(result.usable)
     }
 
+    /** Яндекс ТВ: вариант без аватарок, но с видео, проигрывал варианту с аватарками и молчащим видеосервером. */
+    @Test
+    fun workingVideoServerBeatsAvatars() {
+        val noAvatars = Tester.Result(ok = 8, total = 9, failed = listOf("yt3.ggpht.com"), videoOk = 4, localOk = true)
+        val noVideoServer = Tester.Result(ok = 8, total = 9, failed = listOf("rr1---sn-q0cedn7s.googlevideo.com"), videoOk = 4, localOk = false)
+        assertTrue(noAvatars.score > noVideoServer.score)
+    }
+
+    /** Xiaomi: 185.221.46.44 не принимал TCP ни с одним вариантом. */
+    @Test
+    fun closedVideoServerIsNotBlamedOnStrategy() {
+        val node = "rr1---sn-nx5pm-3ggl.googlevideo.com"
+        val r = Tester.Result(ok = 8, total = 9, failed = listOf(node), videoOk = 4, localOk = false, unreachable = listOf(node))
+        assertTrue(r.localUnreachable)
+        assertFalse(r.copy(unreachable = emptyList()).localUnreachable)
+        assertFalse(r.copy(localOk = null).localUnreachable)
+    }
+
+    @Test
+    fun tinyTrafficMeansAppGoesPastTunnel() {
+        assertTrue(StrategySelectionPolicy.appBypassesTunnel(12 * 1024, 240))
+        assertFalse(StrategySelectionPolicy.appBypassesTunnel(12 * 1024, 30))
+        assertFalse(StrategySelectionPolicy.appBypassesTunnel(394 * 1024, 60))
+    }
+
     @Test
     fun missingCoreEndpointStillRejectsStrategy() {
         val result = Tester.Result(

@@ -30,13 +30,24 @@ class ByeDpi(private val ctx: Context, private val preferredPort: Int) {
     /** Перезапустить с тем же вариантом: после смены [protectPath]. */
     fun restart(): Boolean = restartLast?.invoke() ?: false
 
-    /** Приложения помнят старые адреса и наш DNS могут не спросить, поэтому подменяем не имя, а само соединение. */
-    data class Detour(val live: String, val closed: List<String>) {
-        fun arg() = "$live=${closed.filter { it != live }.distinct().joinToString(",")}"
+    /**
+     * Приложения помнят старые адреса и наш DNS могут не спросить, поэтому подменяем не имя, а само соединение.
+     * live — живые адреса Google по порядку: замолчал первый, движок сам переходит к следующему.
+     * closed — ведём через живой сразу. known — остальные адреса сайта и превью: через живой, только когда не ответят.
+     * Видеосерверы сюда нельзя: обычные адреса Google само видео не отдают (404, проверено 02.01.2027).
+     */
+    data class Detour(val live: List<String>, val closed: List<String>, val known: List<String> = emptyList()) {
+        fun arg() = listOf(live, closed.filter { it !in live }, known.filter { it !in closed })
+            .joinToString("=") { it.distinct().joinToString(",") }
+
+        /** Движок нашёл закрытый адрес и ушёл на to: запоминаем, чтобы после перезапуска не ждать его снова. */
+        fun learned(from: String, to: String) =
+            if (to !in live) this else copy(live = listOf(to) + (live - to), closed = (closed + from).distinct())
     }
 
     companion object {
         const val TAG = "byedpi"
+        private val DETOUR_LINE = Regex("""detour: ([0-9.]+) -> ([0-9.]+)""")
 
         /** Сокет LoopGuard: движок (и рабочий, и для подбора) выводит через него свои соединения из туннеля. */
         @Volatile var protectPath: String? = null
@@ -110,7 +121,7 @@ class ByeDpi(private val ctx: Context, private val preferredPort: Int) {
         }
         cmd += strategy.trim().split(Regex("""\s+""")).filter { it.isNotEmpty() }
         // Список сайтов всегда один и тот же: в каждой строке лога он не нужен
-        AppLog.add(TAG, "start: ${cmd.drop(1).joinToString(" ").replace(" -G :" + HOSTS.joinToString(" "), "").replace(Regex("(-9 [0-9.]+)=\\S+"), "$1")}")
+        AppLog.add(TAG, "start: ${cmd.drop(1).joinToString(" ").replace(" -G :" + HOSTS.joinToString(" "), "").replace(Regex("(-9 [0-9.,]+)=\\S*"), "$1")}")
         val p = ProcessBuilder(cmd).redirectErrorStream(true).start()
         process = p
         Thread({
@@ -131,6 +142,17 @@ class ByeDpi(private val ctx: Context, private val preferredPort: Int) {
                         if (!noMd5) AppLog.add(TAG, "ядро не поддерживает MD5-подпись (-S): такие варианты пропускаю")
                         noMd5 = true
                         md5 = true
+                        return@forEachLine
+                    }
+                    // Каждое соединение к закрытому адресу — строка: пишем только новое
+                    DETOUR_LINE.find(it)?.let { m ->
+                        val (from, to) = m.destructured
+                        val old = detour
+                        val new = old?.learned(from, to)
+                        if (process === p && new != old) {
+                            detour = new
+                            AppLog.add(TAG, "адрес $from не отвечает, веду через $to")
+                        }
                         return@forEachLine
                     }
                     // Кончились места под соединения: на каждое новое — строка, за минуту они вытесняют весь лог

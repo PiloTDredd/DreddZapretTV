@@ -46,6 +46,38 @@ class ProbeService : Service() {
             }
             return START_NOT_STICKY
         }
+        // --es route "стратегия" — поиск DNS, запасные адреса и проверка, как при включении, но без VPN.
+        // --es dead 192.0.2.1 — считать этот адрес адресом YouTube: движок должен сам уйти на запасной
+        intent?.getStringExtra("route")?.let { strategy ->
+            val dead = intent.getStringExtra("dead")
+            scope.launch {
+                val dpi = ByeDpi(this@ProbeService, 10811)
+                try {
+                    val route = com.pilotdredd.dreddzapret.engine.Route.find(this@ProbeService, dpi, strategy)
+                    Log.i("probe", "ROUTE dns=${route?.dns} share=${route?.aliveShare} detour=${dpi.detour?.arg()}")
+                    if (route != null) {
+                        Tester.reset()
+                        var ips = Tester.resolve(dpi.port, route)
+                        if (dead != null) {
+                            val ip = java.net.InetAddress.getByName(dead)
+                            dpi.detour = dpi.detour?.let { it.copy(known = it.known + dead) }
+                            dpi.start(strategy, allowUdp = true, dnsFakeTtl = route.fakeTtl)
+                            ips = ips.mapValues { listOf(ip) }
+                        }
+                        repeat(2) {
+                            val t0 = System.currentTimeMillis()
+                            val r = Tester.check(dpi.port, ips)
+                            Log.i("probe", "ROUTE ok=${r.ok}/${r.total} video=${r.videoOk} local=${r.localOk} fail=${r.failed} ${System.currentTimeMillis() - t0}ms")
+                            dpi.restart()
+                        }
+                        Log.i("probe", "ROUTE learned=${dpi.detour?.arg()}")
+                    }
+                } catch (e: Throwable) { Log.i("probe", "ROUTE $e") }
+                dpi.stop()
+                Log.i("probe", "DONE"); stopSelf()
+            }
+            return START_NOT_STICKY
+        }
         val list = intent?.getStringExtra("probe")?.split("|")?.map { it.trim() }?.filter { it.isNotEmpty() }
         if (list.isNullOrEmpty()) { Log.i("probe", "DONE"); stopSelf(); return START_NOT_STICKY }
         scope.launch {

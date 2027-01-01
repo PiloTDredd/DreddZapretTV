@@ -65,6 +65,16 @@ internal object StrategySelectionPolicy {
         }
     }
 
+    /** Столько проверок подряд видеосервер человека не принял соединение — варианты больше не меняем. */
+    const val LOCAL_UNREACHABLE_TRIES = 2
+
+    /**
+     * Человек говорит «видео не идёт», а через обход почти ничего не прошло: YouTube открыт в приложении,
+     * которое идёт мимо (по логу Яндекс ТВ — 12 КБ за 5 минут). Минуту даём, чтобы успеть его открыть.
+     */
+    fun appBypassesTunnel(receivedBytes: Long, seconds: Long): Boolean =
+        seconds >= 60 && receivedBytes in 0 until 32 * 1024
+
     /** По кнопке «Видео не идёт» не меняем вариант, с которым открылось всё, на тот, с которым молчит видеосервер. */
     fun worseThanCurrent(current: Tester.Result, candidate: Tester.Result): Boolean =
         complete(current) && !complete(candidate)

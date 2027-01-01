@@ -51,6 +51,7 @@ class DzVpnService : VpnService() {
     private val physicalNetworks = java.util.concurrent.ConcurrentHashMap<Network, String>()
     @Volatile private var networkCallback: android.net.ConnectivityManager.NetworkCallback? = null
     @Volatile private var networkSwitchAllowed = false
+    @Volatile private var enabledAt = 0L
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         // «Выключить» и перезапуск прерывают перебор вариантов: он может идти минуты
@@ -79,7 +80,15 @@ class DzVpnService : VpnService() {
             ACTION_NEXT -> {
                 networkSwitchAllowed = false
                 startForegroundCompat()
-                worker.execute { teardown(); startAll(startId, no, searchNo, next = true) }
+                worker.execute {
+                    val bypassed = appBypassed()
+                    teardown()
+                    startAll(startId, no, searchNo, next = true)
+                    if (bypassed && AppState.status.value == Status.ON) {
+                        AppLog.add(TAG, "YouTube почти не обращался к обходу; приложения Яндекса: ${yandexApps()}")
+                        AppState.problem.value = ProbeDiagnostics.APP_BYPASSES
+                    }
+                }
             }
             else -> {
                 // Уведомление нужно показать сразу (требование Android к foreground-сервису)
@@ -89,6 +98,16 @@ class DzVpnService : VpnService() {
         }
         return START_STICKY
     }
+
+    /** С включения обхода через него почти ничего не прошло. */
+    private fun appBypassed(): Boolean {
+        if (tun == null) return false
+        val st = try { TunnelNative.TProxyGetStats() } catch (_: Throwable) { null } ?: return false
+        return StrategySelectionPolicy.appBypassesTunnel(st[3], (android.os.SystemClock.elapsedRealtime() - enabledAt) / 1000)
+    }
+
+    /** На Яндекс ТВ YouTube может открывать не сам плеер, а другое приложение Яндекса: для лога. */
+    private fun yandexApps(): String = launchableApps().filter { it.startsWith("com.yandex.") }.joinToString().ifEmpty { "нет" }
 
     private fun startAll(startId: Int, commandNo: Int, searchNo: Int, next: Boolean = false) {
         if (tun != null) return
@@ -135,6 +154,7 @@ class DzVpnService : VpnService() {
 
             AppLog.add(TAG, "включено, приложений: $added, DNS: ${route.dns.joinToString()}")
             AppState.status.value = Status.ON
+            enabledAt = android.os.SystemClock.elapsedRealtime()
             networkSwitchAllowed = true
             watchTraffic(fd)
             val port = dpi?.port ?: PORT
@@ -297,6 +317,7 @@ class DzVpnService : VpnService() {
                 return@runBlocking route
             }
             sameHost.spend(current)
+            var nodeDown = if (current.localUnreachable) 1 else 0
             var found: Pair<String, Tester.Result>? = null
             val extraTries = StrategySelectionPolicy.ExtraTries()
             val tested = mutableListOf<String>()
@@ -311,6 +332,16 @@ class DzVpnService : VpnService() {
                 AppLog.add(TAG, "видео не идёт, вариант ${i + 1}/${candidates.size}: ${r.ok}/${r.total}, видео ${r.videoOk} :: $s")
                 if (StrategySelectionPolicy.worthKeeping(r) && r.score > (found?.second?.score ?: -1)) found = s to r
                 if (StrategySelectionPolicy.stopSearch(r)) break
+                nodeDown = if (r.localUnreachable) nodeDown + 1 else 0
+                if (nodeDown >= StrategySelectionPolicy.LOCAL_UNREACHABLE_TRIES && current.usable) {
+                    // Меняли бы вариант по кругу, а видеосервер закрыт для всех: остаёмся на прежнем
+                    if (!d.start(saved, allowUdp = true, dnsFakeTtl = route.fakeTtl, onCrash = onCrash)) error("движок не запустился")
+                    AppState.videoRejected -= saved
+                    AppState.message.value = ""
+                    AppState.problem.value = ProbeDiagnostics.LOCAL_UNREACHABLE
+                    AppLog.add(TAG, AppState.problem.value)
+                    return@runBlocking route
+                }
                 if (sameHost.spend(r)) {
                     AppLog.add(TAG, ProbeDiagnostics.sameHostLog(sameHost.stuckOn.orEmpty()))
                     break
@@ -552,14 +583,18 @@ class DzVpnService : VpnService() {
         super.onDestroy()
     }
 
-    private fun targetApps(): List<String> {
+    private fun launchableApps(): List<String> {
         val launcherIntents = listOf(
             Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LEANBACK_LAUNCHER),
             Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER),
         )
-        val launchable = launcherIntents.flatMap { intent ->
+        return launcherIntents.flatMap { intent ->
             packageManager.queryIntentActivities(intent, 0).mapNotNull { it.activityInfo?.packageName }
         }.distinct()
+    }
+
+    private fun targetApps(): List<String> {
+        val launchable = launchableApps()
         val markers = listOf("youtube", "smarttube", "revanced", "rvx", "meetube", "litetube", "electriceel", "electric eel", "ютуб")
         val detected = launchable.filter { pkg ->
             val label = runCatching {

@@ -26,6 +26,8 @@ data class Route(
         /** Яндекс DNS — последний в очереди: нужен, когда остальные подменяют. */
         private val RESERVE_DNS = listOf("77.88.8.8")
         private const val MAX_DETOUR_TRIES = 12
+        /** Столько живых адресов держим про запас. */
+        private const val MAX_LIVE = 3
         private const val SAFE_ADDRESS = "8.8.8.8"
         /** null — без фейков; дальше TTL фейкового DNS-запроса (8 проверен на МГТС). */
         private val FAKE_TTLS = listOf(null, 8, 6, 4, 10)
@@ -69,9 +71,27 @@ data class Route(
             return withDetour(route, dpi, strategy, onCrash)
         }
 
+        private fun uiAddresses(route: Route, dpi: ByeDpi, hosts: List<String>): List<String> =
+            hosts.flatMap { h -> route.dns.flatMap { DnsProbe.query(dpi.port, it, h) } }.mapNotNull { it.hostAddress }.distinct()
+
+        /**
+         * Адреса пока отвечают, но по логам могут замолчать посреди просмотра или подбора. Даём движку запасные:
+         * он уйдёт на них, только если адрес сайта, API или превью не примет соединение.
+         */
+        private fun withStandby(route: Route, dpi: ByeDpi, strategy: String, onCrash: () -> Unit): Route {
+            val candidates = route.dns.flatMap { DnsProbe.query(dpi.port, it, "www.google.com") }.distinct().take(MAX_LIVE)
+            val ok = ConcurrentHashMap.newKeySet<InetAddress>()
+            parallel(candidates) { if (Tester.alive(it)) ok += it }
+            val live = candidates.filter { it in ok }.mapNotNull { it.hostAddress }
+            if (live.isEmpty()) return route
+            dpi.detour = ByeDpi.Detour(live, emptyList(), uiAddresses(route, dpi, Tester.UI_HOSTS))
+            if (!dpi.start(strategy, allowUdp = true, dnsFakeTtl = route.fakeTtl, onCrash = onCrash)) error("движок не запустился")
+            return route
+        }
+
         /** Часть адресов YouTube закрыта: если другие адреса Google живы, пускаем сайт, API и превью через них. */
         private fun withDetour(route: Route, dpi: ByeDpi, strategy: String, onCrash: () -> Unit): Route {
-            if (!StrategySelectionPolicy.addressesShaky(route.aliveShare)) return route
+            if (!StrategySelectionPolicy.addressesShaky(route.aliveShare)) return withStandby(route, dpi, strategy, onCrash)
             val candidates = route.dns.flatMap { DnsProbe.query(dpi.port, it, "www.google.com") }.distinct().take(MAX_DETOUR_TRIES)
             var live = candidates
             // Дважды: адрес, который отвечает через раз, для объезда не годится
@@ -89,11 +109,10 @@ data class Route(
             val open = ConcurrentHashMap.newKeySet<InetAddress>()
             parallel(live) { if (Tester.opensYouTube(dpi.port, it)) open += it }
             val chosen = live.filter { it in open }.ifEmpty { live }
-            val closed = (Tester.UI_HOSTS + "redirector.googlevideo.com")
-                .flatMap { h -> route.dns.flatMap { DnsProbe.query(dpi.port, it, h) } }.mapNotNull { it.hostAddress }
+            val closed = uiAddresses(route, dpi, Tester.UI_HOSTS + "redirector.googlevideo.com")
             AppLog.add("dns", "отвечает ${route.aliveShare}% адресов YouTube: сайт и превью веду через ${chosen.first().hostAddress}" +
                 if (open.isEmpty()) " (с этим вариантом пока не открылся)" else " (пустили ${open.size} из ${live.size})")
-            dpi.detour = ByeDpi.Detour(chosen.first().hostAddress ?: return route, closed)
+            dpi.detour = ByeDpi.Detour(chosen.take(MAX_LIVE).mapNotNull { it.hostAddress }, closed)
             if (!dpi.start(strategy, allowUdp = true, dnsFakeTtl = route.fakeTtl, onCrash = onCrash)) error("движок не запустился")
             return route.copy(detour = chosen)
         }
