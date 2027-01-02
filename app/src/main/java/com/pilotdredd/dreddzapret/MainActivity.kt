@@ -170,6 +170,7 @@ class MainActivity : ComponentActivity() {
         AppState.stuckOnHost = null
         AppState.pickedEarlier += AppState.videoRejected
         AppState.videoRejected.clear()
+        AppState.videoTraffic.clear()
         DzVpnService.cancelSearch()
         lifecycleScope.launch {
             val ctx: Context = this@MainActivity
@@ -267,6 +268,7 @@ class MainActivity : ComponentActivity() {
             }
             picking.value = false
             val b = best
+            if (b?.second?.usable != true) Route.forget()
             if (b == null || b.second.ok == 0) {
                 // The full list has already been checked. Do not immediately launch the same
                 // long scan again when the user turns the VPN on after this failed attempt.

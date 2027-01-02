@@ -82,6 +82,7 @@ class DzVpnService : VpnService() {
                 startForegroundCompat()
                 worker.execute {
                     val bypassed = appBypassed()
+                    rememberTraffic()
                     teardown()
                     startAll(startId, no, searchNo, next = true)
                     if (bypassed && AppState.status.value == Status.ON) {
@@ -97,6 +98,15 @@ class DzVpnService : VpnService() {
             }
         }
         return START_STICKY
+    }
+
+    /** Человек недоволен текущим вариантом: запоминаем, сколько с ним скачалось. */
+    private fun rememberTraffic() {
+        val strategy = dpi?.strategy
+        if (tun == null || strategy.isNullOrEmpty()) return
+        val st = try { TunnelNative.TProxyGetStats() } catch (_: Throwable) { null } ?: return
+        AppState.videoTraffic[strategy] =
+            StrategySelectionPolicy.Traffic(st[3], (android.os.SystemClock.elapsedRealtime() - enabledAt) / 1000)
     }
 
     /** С включения обхода через него почти ничего не прошло. */
@@ -309,6 +319,7 @@ class DzVpnService : VpnService() {
                 .filter(ByeDpi::supported)
             // Движок сейчас запущен с прежним вариантом: запоминаем, что с ним открывалось, чтобы не сменить на худший
             val current = Tester.check(d.port, ips)
+            if (!current.usable) Route.forget()
             if (current.addressesToBlame) {
                 AppState.videoRejected -= saved
                 AppState.message.value = ""
@@ -355,7 +366,8 @@ class DzVpnService : VpnService() {
             // Нашли только хуже прежнего: остаёмся на нём, а следующее нажатие продолжит с непроверенных
             val keepCurrent = candidates.any { it !in tested } &&
                 (if (found == null) (shaky || sameHost.stuckOn != null) && tested.isNotEmpty() else StrategySelectionPolicy.worseThanCurrent(current, found.second))
-            val chosen = found?.first?.takeIf { !keepCurrent } ?: saved
+            val byTraffic = if (found == null && !keepCurrent) StrategySelectionPolicy.bestByTraffic(AppState.videoTraffic) else null
+            val chosen = found?.first?.takeIf { !keepCurrent } ?: byTraffic ?: saved
             if (!d.start(chosen, allowUdp = true, dnsFakeTtl = route.fakeTtl, onCrash = onCrash)) error("движок не запустился")
             if (keepCurrent) {
                 AppState.videoRejected += tested
@@ -372,8 +384,15 @@ class DzVpnService : VpnService() {
             } else {
                 // Круг закончился: в следующий раз начинаем заново — сеть могла измениться
                 AppState.videoRejected.clear()
+                AppState.videoTraffic.clear()
                 AppState.message.value = ""
-                AppState.problem.value = "Другие варианты не подошли, вернул прежний. Пришли нам лог: «Лог» → «Отправить лог»"
+                if (chosen != saved) {
+                    AppState.setStrategy(ctx, chosen)
+                    NetworkProfiles.remember(ctx, transport, chosen)
+                    AppLog.add(TAG, "круг закончился, возвращаю вариант, с которым YouTube качал быстрее всего :: $chosen")
+                }
+                AppState.problem.value = (if (chosen != saved) "Проверил все варианты. Включил тот, с которым YouTube грузился быстрее всего."
+                    else "Другие варианты не подошли, вернул прежний.") + " Пришли нам лог: «Лог» → «Отправить лог»"
             }
             return@runBlocking route
         }
@@ -383,6 +402,7 @@ class DzVpnService : VpnService() {
             ips = Tester.resolve(d.port, route)
             first = Tester.checkPatient(d.port, ips, waits, wait = wait)
         }
+        if (!first.usable) Route.forget()
         if (first.ok == 0 && !first.ipBlocked) {
             // Ничего не открылось: сначала убедимся, что сам движок пропускает трафик (без хитростей)
             if (d.start("", allowUdp = true, dnsFakeTtl = route.fakeTtl, onCrash = onCrash)

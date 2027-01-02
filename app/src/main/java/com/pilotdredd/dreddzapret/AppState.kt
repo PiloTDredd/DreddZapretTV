@@ -2,6 +2,7 @@ package com.pilotdredd.dreddzapret
 
 import android.content.Context
 import com.pilotdredd.dreddzapret.engine.Strategies
+import com.pilotdredd.dreddzapret.engine.StrategySelectionPolicy
 import kotlinx.coroutines.flow.MutableStateFlow
 
 enum class Status { OFF, STARTING, ON, ERROR }
@@ -19,6 +20,9 @@ object AppState {
     @Volatile var stuckOnHost: String? = null
     /** Варианты, про которые человек сказал «Видео не идёт»: по этой кнопке их больше не предлагаем. */
     val videoRejected: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
+    /** Сколько скачал YouTube с каждым из них. */
+    internal val videoTraffic: MutableMap<String, StrategySelectionPolicy.Traffic> = java.util.concurrent.ConcurrentHashMap()
 
     /** Что уже выбирал ручной подбор и что человек отверг: «Подобрать заново» пробует это последним. */
     val pickedEarlier: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()

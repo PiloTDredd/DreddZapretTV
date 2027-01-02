@@ -253,9 +253,11 @@ object Tester {
     /** Находим до 3 живых адресов Google. */
     private suspend fun findAliveIps(extra: List<InetAddress>): List<InetAddress> = coroutineScope {
         val candidates = (resolveAll("www.google.com").take(4) + extra + UI_HOSTS.flatMap { resolveAll(it) }).distinct().take(12)
-        val alive = candidates.map { ip ->
-            async(Dispatchers.IO) { ip.takeIf { alive(it) } }
-        }.awaitAll().filterNotNull().take(3)
+        suspend fun answering(ips: List<InetAddress>) =
+            ips.map { ip -> async(Dispatchers.IO) { ip.takeIf { alive(it) } } }.awaitAll().filterNotNull()
+        // Обычно хватает первых четырёх; остальные — только если из них ответило меньше двух
+        val first = answering(candidates.take(FIRST_ALIVE))
+        val alive = (if (first.size >= 2) first else first + answering(candidates.drop(FIRST_ALIVE))).take(3)
         AppLog.add("tester", "alive Google IPs: ${alive.joinToString { it.hostAddress ?: "" }}")
         alive
     }
@@ -297,6 +299,7 @@ object Tester {
     /** Столько адресов пробуем всегда; остальные — только если к этим нет даже TCP-соединения. */
     private const val FIRST_IPS = 3
     private const val MAX_IPS = 8
+    private const val FIRST_ALIVE = 4
 
     /** Адреса сайта, API и превью от того же DNS, который получит YouTube внутри VPN. */
     suspend fun resolve(socksPort: Int, route: Route): Map<String, List<InetAddress>> = coroutineScope {

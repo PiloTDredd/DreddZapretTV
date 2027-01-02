@@ -75,6 +75,19 @@ internal object StrategySelectionPolicy {
     fun appBypassesTunnel(receivedBytes: Long, seconds: Long): Boolean =
         seconds >= 60 && receivedBytes in 0 until 32 * 1024
 
+    /** Сколько YouTube скачал через вариант, пока человек не нажал «Видео не идёт». */
+    data class Traffic(val receivedBytes: Long, val seconds: Long)
+
+    /**
+     * Круг по «Видео не идёт» закончился, не подошёл никто: возвращаем не последний, а тот, с которым YouTube качал
+     * быстрее всех. По логу Sony (02.01.2027) один вариант дал 16 МБ за 40 секунд, а остался другой, случайный.
+     * null — ни с одним не скачалось и мегабайта.
+     */
+    fun bestByTraffic(seen: Map<String, Traffic>): String? = seen
+        .filterValues { it.receivedBytes >= 1024 * 1024 && it.seconds > 0 }
+        .maxByOrNull { it.value.receivedBytes / maxOf(it.value.seconds, MIN_TRAFFIC_SECONDS) }?.key
+    private const val MIN_TRAFFIC_SECONDS = 20L
+
     /** По кнопке «Видео не идёт» не меняем вариант, с которым открылось всё, на тот, с которым молчит видеосервер. */
     fun worseThanCurrent(current: Tester.Result, candidate: Tester.Result): Boolean =
         complete(current) && !complete(candidate)

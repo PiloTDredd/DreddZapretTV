@@ -22,8 +22,8 @@ android {
         applicationId = "com.pilotdredd.dreddzapret"
         minSdk = 24
         targetSdk = 37
-        versionCode = 18
-        versionName = "2.5.1"
+        versionCode = 19
+        versionName = "2.5.2"
     }
 
     signingConfigs {

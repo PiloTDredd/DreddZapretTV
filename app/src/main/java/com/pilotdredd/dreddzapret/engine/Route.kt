@@ -2,10 +2,12 @@ package com.pilotdredd.dreddzapret.engine
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.os.SystemClock
 import com.pilotdredd.dreddzapret.AppLog
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Semaphore
 
 /**
  * DNS, с которым пойдёт YouTube внутри VPN: до двух серверов и TTL фейка (null — без фейка).
@@ -31,6 +33,40 @@ data class Route(
         private const val SAFE_ADDRESS = "8.8.8.8"
         /** null — без фейков; дальше TTL фейкового DNS-запроса (8 проверен на МГТС). */
         private val FAKE_TTLS = listOf(null, 8, 6, 4, 10)
+        /** Столько адресов проверяем одновременно. */
+        private const val MAX_PARALLEL = 8
+
+        /** Найденное только что: network — сеть, в которой искали, at — когда. */
+        private class Found(val route: Route, val detour: ByeDpi.Detour?, val network: String, val at: Long)
+        @Volatile private var last: Found? = null
+        private const val REUSE_MS = 2 * 60_000L
+
+        internal fun reusable(ageMs: Long, sameNetwork: Boolean) = sameNetwork && ageMs in 0 until REUSE_MS
+
+        /** С найденным YouTube не открылся: в следующий раз ищем заново. */
+        fun forget() { last = null }
+
+        /**
+         * [search], но найденное меньше двух минут назад в той же сети берём готовым. Подбор и включение идут подряд,
+         * и по логу (Tanix, 02.01.2027) перед вторым поиском отвечали все адреса, а во время него — 9 из 30.
+         * Причина не доказана, но лишняя пачка соединений там точно не нужна.
+         */
+        fun find(ctx: Context, dpi: ByeDpi, strategy: String, onCrash: () -> Unit = {}): Route? {
+            val cm = ctx.getSystemService(ConnectivityManager::class.java)
+            val network = "${cm.activeNetwork} ${cm.getLinkProperties(cm.activeNetwork)?.dnsServers}"
+            last?.takeIf { reusable(SystemClock.elapsedRealtime() - it.at, it.network == network) }?.let { f ->
+                dpi.dnsPort = null
+                dpi.detour = f.detour
+                if (!dpi.start(strategy, allowUdp = true, dnsFakeTtl = f.route.fakeTtl, onCrash = onCrash)) error("движок не запустился")
+                AppLog.add("dns", "адреса проверены только что, второй раз не проверяю")
+                return f.route
+            }
+            last = null
+            return search(ctx, dpi, strategy, onCrash)?.also {
+                // Порт защищённого DNS живёт отдельно: такой маршрут не запоминаем
+                if (dpi.dnsPort == null) last = Found(it, dpi.detour, network, SystemClock.elapsedRealtime())
+            }
+        }
 
         /**
          * Ищет DNS, который честно отвечает на имена YouTube. Провайдеры подменяют ответ
@@ -38,7 +74,7 @@ data class Route(
          * потом прячем запрос за фейковым пакетом с разным TTL.
          * Движок dpi остаётся запущенным со стратегией strategy. null — честного DNS нет.
          */
-        fun find(ctx: Context, dpi: ByeDpi, strategy: String, onCrash: () -> Unit = {}): Route? {
+        private fun search(ctx: Context, dpi: ByeDpi, strategy: String, onCrash: () -> Unit): Route? {
             val cm = ctx.getSystemService(ConnectivityManager::class.java)
             val system = cm.getLinkProperties(cm.activeNetwork)?.dnsServers.orEmpty()
                 .filter { it is Inet4Address }.mapNotNull { it.hostAddress }
@@ -108,6 +144,11 @@ data class Route(
             // быть вариант обхода: оставляем все живые, дальше разберётся подбор
             val open = ConcurrentHashMap.newKeySet<InetAddress>()
             parallel(live) { if (Tester.opensYouTube(dpi.port, it)) open += it }
+            // По логу Xiaomi (01.01.2027) с неподходящим вариантом выбирался случайный адрес, и весь подбор шёл через
+            // него впустую. Поэтому ищем ещё раз с вариантом, который чаще всех открывает YouTube
+            if (open.isEmpty() && strategy != Strategies.DEFAULT &&
+                dpi.start(Strategies.DEFAULT, allowUdp = true, dnsFakeTtl = route.fakeTtl, onCrash = onCrash)
+            ) parallel(live) { if (Tester.opensYouTube(dpi.port, it)) open += it }
             val chosen = live.filter { it in open }.ifEmpty { live }
             val closed = uiAddresses(route, dpi, Tester.UI_HOSTS + "redirector.googlevideo.com")
             AppLog.add("dns", "отвечает ${route.aliveShare}% адресов YouTube: сайт и превью веду через ${chosen.first().hostAddress}" +
@@ -119,22 +160,27 @@ data class Route(
 
         /** Честный DNS может выдать адреса, которые провайдер закрыл целиком. Вперёд — те, у кого адреса живые. */
         private fun byAliveAddresses(port: Int, servers: List<String>): Pair<List<String>, Int?> {
-            val share = ConcurrentHashMap<String, Int>()
-            val seen = ConcurrentHashMap.newKeySet<InetAddress>()
-            val seenAlive = ConcurrentHashMap.newKeySet<InetAddress>()
-            parallel(servers) { s ->
-                val ips: List<InetAddress> = Tester.UI_HOSTS.flatMap { DnsProbe.query(port, s, it).take(2) }.distinct()
-                val alive = ConcurrentHashMap.newKeySet<InetAddress>()
-                parallel(ips) { if (Tester.alive(it)) alive += it }
-                seen += ips; seenAlive += alive
-                share[s] = if (ips.isEmpty()) 0 else alive.size * 100 / ips.size
-                AppLog.add("dns", "$s: живых адресов ${alive.size} из ${ips.size}")
+            val found = ConcurrentHashMap<String, List<InetAddress>>()
+            parallel(servers) { s -> found[s] = Tester.UI_HOSTS.flatMap { DnsProbe.query(port, s, it).take(2) }.distinct() }
+            // Разные серверы дают одни и те же адреса: каждый проверяем один раз
+            val seen = found.values.flatten().distinct()
+            val alive = ConcurrentHashMap.newKeySet<InetAddress>()
+            parallel(seen) { if (Tester.alive(it)) alive += it }
+            val share = servers.associateWith { s ->
+                val ips = found[s].orEmpty()
+                val ok = ips.count { it in alive }
+                AppLog.add("dns", "$s: живых адресов $ok из ${ips.size}")
+                if (ips.isEmpty()) 0 else ok * 100 / ips.size
             }
             return servers.sortedByDescending { share[it] ?: 0 } to
-                (if (seen.isEmpty()) null else seenAlive.size * 100 / seen.size)
+                (if (seen.isEmpty()) null else alive.size * 100 / seen.size)
         }
 
-        private fun <T> parallel(items: List<T>, f: (T) -> Unit) =
-            items.map { Thread { f(it) }.apply { start() } }.forEach { it.join() }
+        /** Не больше [MAX_PARALLEL] сразу: десятки одновременных соединений с Google могут сами мешать проверке. */
+        private fun <T> parallel(items: List<T>, f: (T) -> Unit) {
+            val slots = Semaphore(MAX_PARALLEL)
+            items.map { Thread { slots.acquireUninterruptibly(); try { f(it) } finally { slots.release() } }.apply { start() } }
+                .forEach { it.join() }
+        }
     }
 }
